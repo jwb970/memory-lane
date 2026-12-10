@@ -32,7 +32,7 @@ class Shot:
     exaggeration: float = 1.35
     margin: float = 0.10           # route keeps this far from the frame edge
     route_width: float = 0.0042    # route tube radius as a fraction of frame width (approx)
-    gradient_colour: bool = False  # colour the route by steepness instead of one solid colour
+    route_colour: str = "solid"    # solid | gradient (by steepness) | legs (swim / road / off-road)
 
 
 def climb_bearing(x, y, z) -> float:
@@ -56,7 +56,7 @@ def gradient(dist: np.ndarray, ele: np.ndarray, window_m: float = 150.0) -> np.n
 def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndarray,
                      route_ele: np.ndarray, style: Style, out_png: Path,
                      size_px: tuple[int, int], *, shot: Shot = Shot(), samples: int = 64,
-                     threads: int = 0) -> dict:
+                     threads: int = 0, features=None, legs: np.ndarray | None = None) -> dict:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
 
@@ -76,6 +76,9 @@ def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndar
     land = _grid_mesh("terrain", vx, vy, vz)
     tex = build_texture(terrain.z, style, int(min(8192, max(2048, size_px[0] * 1.6))),
                         cell_m=float(terrain.x[1] - terrain.x[0]))
+    if features is not None:
+        from .osm import paint
+        tex = paint(tex, features, terrain, style)
 
     # Route geometry.
     rz = terrain.height_at(rx, ry)
@@ -116,8 +119,11 @@ def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndar
     radius = shot.route_width * view_w
     pts[:, 2] += radius * 0.6
     grade = gradient(route_dist, route_ele)
-    if shot.gradient_colour:
+    if shot.route_colour == "gradient":
         colours = _grade_colours(grade, style)
+    elif shot.route_colour == "legs" and legs is not None:
+        pal = np.array([_lin(hex_rgb(c)) for c in (style.leg_swim, style.leg_road, style.leg_offroad)])
+        colours = pal[legs]
     else:
         colours = np.repeat(np.array(_lin(hex_rgb(style.route)))[None, :], len(pts), 0)
     tube = _link("route", _tube_mesh(pts, radius, colours))

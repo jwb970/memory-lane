@@ -37,8 +37,10 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--elevation", type=float, default=None, help="camera height angle, degrees")
     r.add_argument("--exaggeration", type=float, default=None, help="vertical exaggeration (default: automatic)")
     r.add_argument("--threads", type=int, default=0)
-    r.add_argument("--gradient-colour", action="store_true",
-                   help="colour the route by steepness (pale on the flat, deep on the steep)")
+    r.add_argument("--route-colour", default="solid", choices=["solid", "gradient", "legs"],
+                   help="solid; gradient = by steepness; legs = water / road / off-road in their own colours")
+    r.add_argument("--gradient-colour", action="store_true", help="same as --route-colour gradient")
+    r.add_argument("--no-map", action="store_true", help="skip OpenStreetMap rivers, lakes and roads")
     r.add_argument("--no-labels", action="store_true", help="hide the altitude labels")
     a = ap.parse_args(argv)
     if a.cmd == "render":
@@ -82,16 +84,36 @@ def render_cmd(a: argparse.Namespace) -> None:
     art_png = a.out / f"{stem}_art.png"
 
     marks = None
+    credits = ["Elevation © DLR, Airbus (Copernicus DEM)"]
     if a.mode == "landscape":
         from . import landscape  # imports bpy; keep it out of the light commands
-        shot = landscape.Shot(azimuth=a.azimuth, gradient_colour=a.gradient_colour)
+        shot = landscape.Shot(azimuth=a.azimuth,
+                              route_colour="gradient" if a.gradient_colour else a.route_colour)
         if a.elevation is not None:
             shot.elevation = a.elevation
         if a.exaggeration is not None:
             shot.exaggeration = a.exaggeration
+        features = legs = None
+        if not a.no_map:
+            from . import osm
+            try:
+                features = osm.features_for(terrain)
+                print(f"map: {len(features.rivers)} rivers, {len(features.lakes)} lakes, "
+                      f"{len(features.roads)} roads, {len(features.trails)} trails")
+                legs = osm.classify_route(np.stack([x, y], 1), dist, features, terrain)
+            except RuntimeError as e:
+                print(f"map: skipped ({e})")
+                if shot.route_colour == "legs":
+                    raise SystemExit("--route-colour legs needs the OpenStreetMap download")
         facts = landscape.render_landscape(terrain, np.stack([x, y], 1), dist, ele, style, art_png,
-                                           (aw, ah), shot=shot, samples=a.samples, threads=a.threads)
+                                           (aw, ah), shot=shot, samples=a.samples, threads=a.threads,
+                                           features=features, legs=legs)
         marks = {**facts, "full_bleed": True, "labels": not a.no_labels}
+        if features is not None:
+            credits.append("Map data © OpenStreetMap contributors")
+        if legs is not None and shot.route_colour == "legs":
+            step_d = np.diff(dist, prepend=dist[0])
+            marks["legs_km"] = [float(step_d[legs == k].sum() / 1000) for k in range(3)]
     else:
         from . import scene
         view = scene.View(exaggeration=a.exaggeration)
@@ -108,7 +130,8 @@ def render_cmd(a: argparse.Namespace) -> None:
         (stats.date.strftime("%-d %B %Y") if stats.date else ""),
         footer=a.footer if a.footer is not None else _coords(trk.lat[0], trk.lon[0]),
     )
-    poster = layout.compose(Image.open(art_png), page, style, text, stats, dist, ele, marks)
+    poster = layout.compose(Image.open(art_png), page, style, text, stats, dist, ele, marks,
+                            credits=" · ".join(credits))
 
     if a.preview:
         out = a.out / f"{stem}.png"

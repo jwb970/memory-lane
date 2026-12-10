@@ -103,7 +103,7 @@ def stat_items(stats: Stats) -> list[tuple[str, str, str]]:
 
 def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: Stats,
             profile_dist_m: np.ndarray, profile_ele_m: np.ndarray,
-            marks: dict | None = None) -> Image.Image:
+            marks: dict | None = None, credits: str = "") -> Image.Image:
     bg = tuple(round(c * 255) for c in hex_rgb(style.background))
     ink = tuple(round(c * 255) for c in hex_rgb(style.text))
     muted = tuple(round(c * 255) for c in hex_rgb(style.muted))
@@ -170,11 +170,39 @@ def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: 
             sx = round(m + col_w * i)
             d.line([(sx, y - page.u(0.012)), (sx, vy + page.u(0.004))], fill=muted, width=max(1, page.u(0.0004)))
 
+    # Legend for water / road / off-road colouring, with the distance of each.
+    if marks and marks.get("legs_km"):
+        _legend(img, page, style, marks["legs_km"], y + page.u(0.085))
+
+    # Credits for map data, small, bottom right.
+    if credits:
+        cf = font("Inter-Regular.otf", page.u(0.0065))
+        d.text((page.W - m, page.H - round(m * 0.45)), credits, font=cf, fill=muted, anchor="rs")
+
     # Footer.
     if text.footer:
         ff = font("Inter-Regular.otf", page.u(0.0095))
         tracked(d, (cx, page.H - round(m * 0.75)), text.footer.upper(), ff, muted, tracking=0.3, anchor="c")
     return img
+
+
+def _legend(img, page, style, km, y):
+    d = ImageDraw.Draw(img)
+    names = ("WATER", "ROAD", "TRAIL")
+    cols = (style.leg_swim, style.leg_road, style.leg_offroad)
+    items = [(n, c, k) for n, c, k in zip(names, cols, km) if k >= 0.05]
+    lf = font("Inter-Medium.otf", page.u(0.0105))
+    gap = page.u(0.05)
+    parts = [f"{n}  {k:,.1f} KM" for n, _, k in items]
+    sw = page.u(0.028)
+    widths = [sw + page.u(0.012) + lf.getlength(p) * 1.2 for p in parts]
+    x = (page.W - sum(widths) - gap * (len(items) - 1)) / 2
+    muted = tuple(round(c * 255) for c in hex_rgb(style.muted))
+    for (n, c, k), p, w in zip(items, parts, widths):
+        rgb = tuple(round(v * 255) for v in hex_rgb(c))
+        d.line([(x, y - lf.size * 0.35), (x + sw, y - lf.size * 0.35)], fill=rgb, width=page.u(0.004))
+        tracked(d, (x + sw + page.u(0.012), y), p, lf, muted, tracking=0.2)
+        x += w + gap
 
 
 def _marks(img, page, style, marks, ox, oy, k, ele):
