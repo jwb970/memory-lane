@@ -56,7 +56,7 @@ def render_cmd(a: argparse.Namespace) -> None:
     print(f"track: {len(trk.lat)} points, {trk.length_m / 1000:.2f} km")
 
     if a.mode == "landscape":
-        terrain = dem.terrain_around(trk.lat, trk.lon, margin=1.2, min_margin_m=2500, max_aspect=1.2,
+        terrain = dem.terrain_around(trk.lat, trk.lon, margin=1.2, min_margin_m=4500, max_aspect=1.2,
                                      max_cells=1600)
     else:
         terrain = dem.terrain_around(trk.lat, trk.lon)

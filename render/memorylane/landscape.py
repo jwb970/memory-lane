@@ -31,7 +31,7 @@ class Shot:
     lens_mm: float = 55.0
     exaggeration: float = 1.35
     margin: float = 0.10           # route keeps this far from the frame edge
-    route_width: float = 0.0042    # route tube radius as a fraction of frame width (approx)
+    route_width: float = 0.005    # route tube radius as a fraction of frame width (approx)
     route_colour: str = "solid"    # solid | gradient (by steepness) | legs (swim / road / off-road)
     wall: float = 0.5              # height of the see-through wall rising off the route, 0 (none) to 1
 
@@ -80,6 +80,7 @@ def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndar
     if features is not None:
         from .osm import paint
         tex = paint(tex, features, terrain, style)
+    tex = _contact_shadow(tex, terrain, route_xy, width_m=span_m * 0.012)
 
     # Route geometry.
     rz = terrain.height_at(rx, ry)
@@ -113,27 +114,44 @@ def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndar
 
     # Frame on the route (plus a little ground under it), not on the whole grid.
     frame_pts = [Vector(p) for p in pts[:: max(1, len(pts) // 400)]]
+    # Short routes: keep at least ~1.6 km of country in view so the mountains read.
+    min_span = 1600.0
+    if span_m < min_span:
+        h = min_span / 2
+        for dx, dy in ((-h, -h), (h, -h), (-h, h), (h, h)):
+            gx, gy = cx + dx, cy + dy
+            gz = float(terrain.height_at(np.array([gx]), np.array([gy]))[0])
+            frame_pts.append(Vector(np.array(to_scene(gx, gy, gz), dtype=float)))
     dist_cam = _frame(scene, cam, frame_pts, az, shot)
 
     # Route width tied to what the camera sees, so it reads the same on any route.
     view_w = dist_cam * 36 / shot.lens_mm
     radius = shot.route_width * view_w
-    pts[:, 2] += radius * 0.6
+    pts = _chaikin(pts, 2)
+    # Float the tube a touch above the ground so its own shadow shows beneath it.
+    pts[:, 2] += radius * 1.15
     grade = gradient(route_dist, route_ele)
+    if legs is not None:
+        legs = np.asarray(legs)
+    n_new = len(pts)
+    src_idx = np.linspace(0, len(route_dist) - 1, n_new)
+    grade = np.interp(src_idx, np.arange(len(grade)), grade)
+    if legs is not None:
+        legs = legs[np.round(src_idx).astype(int)]
     if shot.route_colour == "gradient":
         colours = _grade_colours(grade, style)
     elif shot.route_colour == "legs" and legs is not None:
         pal = np.array([_lin(hex_rgb(c)) for c in (style.leg_swim, style.leg_road, style.leg_offroad)])
         colours = pal[legs]
     else:
-        colours = np.repeat(np.array(_lin(hex_rgb(style.route)))[None, :], len(pts), 0)
+        colours = np.repeat(np.array(_lin(hex_rgb(style.route)))[None, :], n_new, 0)
     tube = _link("route", _tube_mesh(pts, radius, colours))
     tube.data.materials.append(_vertex_colour_material(style))
     if shot.wall > 0:
         wall_h = view_w * (0.006 + 0.03 * shot.wall)
         wall = _link("route_wall", _wall_mesh(pts, wall_h, colours))
         wall.data.materials.append(_wall_material())
-    halo = _link("route_halo", _tube_mesh(pts - np.array([0, 0, radius * 0.2]), radius * 1.35, None))
+    halo = _link("route_halo", _tube_mesh(pts, radius * 1.12, None))
     halo.data.materials.append(_halo_material(style))
 
     # Terrain fades to transparent with distance, so its far edge melts into the paper.
@@ -153,11 +171,15 @@ def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndar
         p = world_to_camera_view(scene, cam, Vector(pts[i]))
         return [float(p.x * r.resolution_x), float((1 - p.y) * r.resolution_y)]
 
-    top = int(np.argmax(route_ele))
+    # Key points by position along the (smoothed, denser) tube.
+    def along(i_old: int) -> int:
+        return int(round(i_old * (len(pts) - 1) / max(len(route_ele) - 1, 1)))
+    top_old = int(np.argmax(route_ele))
+    top = along(top_old)
     loop = bool(np.hypot(rx[0] - rx[-1], ry[0] - ry[-1]) < 150)
     return {"loop": loop, "exaggeration": exag, "azimuth": round(az, 1), "render_px": [r.resolution_x, r.resolution_y],
             "px_start": pix(0), "px_finish": pix(len(pts) - 1), "px_summit": pix(top),
-            "summit_index": top}
+            "summit_index": top_old}
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +217,18 @@ def _grade_colours(grade: np.ndarray, style: Style) -> np.ndarray:
     return a[None, :] * (1 - t[:, None]) + b[None, :] * t[:, None]
 
 
-def _tube_mesh(pts: np.ndarray, radius: float, colours: np.ndarray | None, sides: int = 10):
+def _chaikin(pts: np.ndarray, rounds: int) -> np.ndarray:
+    """Corner-cutting: rounds off GPS kinks so the tube bends smoothly."""
+    for _ in range(rounds):
+        q = 0.75 * pts[:-1] + 0.25 * pts[1:]
+        r = 0.25 * pts[:-1] + 0.75 * pts[1:]
+        mid = np.empty((2 * len(q), 3))
+        mid[0::2], mid[1::2] = q, r
+        pts = np.vstack([pts[:1], mid, pts[-1:]])
+    return pts
+
+
+def _tube_mesh(pts: np.ndarray, radius: float, colours: np.ndarray | None, sides: int = 16):
     """A round tube along pts (parallel-transport frames), with optional per-point colour."""
     n = len(pts)
     tang = np.gradient(pts, axis=0)
@@ -232,6 +265,20 @@ def _tube_mesh(pts: np.ndarray, radius: float, colours: np.ndarray | None, sides
         rgba = np.concatenate([col, np.ones((len(col), 1))], 1).astype(np.float32)
         attr.data.foreach_set("color", rgba.ravel())
     return me
+
+
+def _contact_shadow(rgb: np.ndarray, terrain: Terrain, route_xy: np.ndarray, width_m: float) -> np.ndarray:
+    """A soft dark band painted on the ground under the route, so the line sits on the land."""
+    from PIL import Image, ImageDraw, ImageFilter
+    from .osm import Raster
+    h, w, _ = rgb.shape
+    ras = Raster(terrain, w)
+    ras.h = h
+    im = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(im).line(ras.px(route_xy), fill=255, width=ras.width(float(width_m), 2), joint="curve")
+    im = im.filter(ImageFilter.GaussianBlur(float(max(1.0, float(width_m) / float(ras.m_per_px) * 0.6))))
+    a = (np.asarray(im, dtype=np.float32) / 255)[::-1] * 0.35
+    return (rgb * (1 - a[..., None])).astype(np.float32)
 
 
 def _wall_mesh(pts: np.ndarray, height: float, colours: np.ndarray):
@@ -292,8 +339,16 @@ def _vertex_colour_material(style: Style):
     nt.links.new(at.outputs["Color"], p.inputs["Base Color"])
     nt.links.new(at.outputs["Color"], p.inputs["Emission Color"])
     p.inputs["Emission Strength"].default_value = style.route_glow
-    p.inputs["Roughness"].default_value = 0.45
+    # Glossy enamel: a soft specular streak along the top gives the tube its roundness.
+    p.inputs["Roughness"].default_value = 0.28
+    p.inputs["Coat Weight"].default_value = 0.6
+    p.inputs["Coat Roughness"].default_value = 0.12
     return mat
+
+
+def _darken(hex_colour: str, k: float) -> str:
+    r, g, b = hex_rgb(hex_colour)
+    return "#%02x%02x%02x" % tuple(round(c * 255 * k) for c in (r, g, b))
 
 
 def _halo_material(style: Style):
@@ -304,7 +359,7 @@ def _halo_material(style: Style):
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     em = nt.nodes.new("ShaderNodeEmission")
-    em.inputs["Color"].default_value = (*_lin(hex_rgb(style.halo)), 1)
+    em.inputs["Color"].default_value = (*_lin(hex_rgb(style.outline or _darken(style.route, 0.45))), 1)
     em.inputs["Strength"].default_value = 1.0
     tr = nt.nodes.new("ShaderNodeBsdfTransparent")
     geo = nt.nodes.new("ShaderNodeNewGeometry")
