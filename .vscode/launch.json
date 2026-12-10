@@ -1,0 +1,26 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Preview render (fast, ~A5 proof)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "memorylane",
+      "cwd": "${workspaceFolder}/render",
+      "args": ["render", "../samples/korita-zbevnica.gpx", "--title", "Korita to Zbevnica",
+               "--style", "paper", "--preview", "0.25", "--samples", "24", "--out", "../out"]
+    },
+    {
+      "name": "Full print render (A1 master + A2-A5)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "memorylane",
+      "cwd": "${workspaceFolder}/render",
+      "args": ["render", "${input:gpx}", "--style", "${input:style}", "--out", "../out"]
+    }
+  ],
+  "inputs": [
+    { "id": "gpx", "type": "promptString", "description": "GPX path (relative to render/)", "default": "../samples/korita-zbevnica.gpx" },
+    { "id": "style", "type": "pickString", "description": "Style", "options": ["paper", "midnight", "alpine"], "default": "paper" }
+  ]
+}

@@ -1,0 +1,216 @@
+"""Poster layout: paper sizes, the text block and the elevation profile.
+
+Everything is measured as a fraction of the page width, so one layout works
+at every A-size (they all share the 1:sqrt(2) shape).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from .styles import Style, hex_rgb
+from .track import Stats
+
+FONTS = Path(__file__).resolve().parent.parent / "fonts"
+DPI = 300
+
+# Paper sizes in mm (portrait) and pixels at 300 dpi.
+A_SIZES_MM = {"A1": (594, 841), "A2": (420, 594), "A3": (297, 420), "A4": (210, 297), "A5": (148, 210)}
+
+
+def px_at_300(mm: tuple[int, int]) -> tuple[int, int]:
+    return tuple(round(v / 25.4 * DPI) for v in mm)  # type: ignore[return-value]
+
+
+A_SIZES_PX = {k: px_at_300(v) for k, v in A_SIZES_MM.items()}  # A1 = 7016 x 9933
+
+
+@dataclass
+class Text:
+    title: str
+    subtitle: str = ""
+    footer: str = ""
+
+
+@dataclass
+class Page:
+    """Where things go on a page W x H pixels."""
+
+    W: int
+    H: int
+
+    @property
+    def margin(self) -> int:
+        return round(self.W * 0.075)
+
+    @property
+    def art_box(self) -> tuple[int, int, int, int]:
+        """(left, top, width, height) of the 3D render."""
+        m = self.margin
+        top = round(m * 0.8)
+        return m, top, self.W - 2 * m, round(self.H * 0.64) - top
+
+    def u(self, f: float) -> int:
+        """A length given as a fraction of page width."""
+        return max(1, round(self.W * f))
+
+
+def font(name: str, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(FONTS / name), size)
+
+
+def tracked(draw: ImageDraw.ImageDraw, xy, text: str, f: ImageFont.FreeTypeFont, fill,
+            tracking: float = 0.0, anchor: str = "l") -> int:
+    """Draw letter-spaced text. tracking is in ems. Returns the drawn width."""
+    space = f.size * tracking
+    widths = [f.getlength(ch) for ch in text]
+    total = sum(widths) + space * max(len(text) - 1, 0)
+    x, y = xy
+    if anchor == "c":
+        x -= total / 2
+    elif anchor == "r":
+        x -= total
+    for ch, w in zip(text, widths):
+        draw.text((x, y), ch, font=f, fill=fill, anchor="ls")
+        x += w + space
+    return round(total)
+
+
+def fmt_duration(td: timedelta | None) -> str:
+    if td is None:
+        return ""
+    s = int(td.total_seconds())
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def stat_items(stats: Stats) -> list[tuple[str, str, str]]:
+    """(label, value, unit) for the stats row; skips what we don't know."""
+    items = [("DISTANCE", f"{stats.distance_km:,.1f}", "km"),
+             ("ELEVATION GAIN", f"{stats.ascent_m:,.0f}", "m"),
+             ("HIGHEST POINT", f"{stats.max_ele_m:,.0f}", "m")]
+    t = stats.moving_time or stats.elapsed_time
+    if t and t.total_seconds() > 60:
+        items.append(("TIME", fmt_duration(t), ""))
+    return items
+
+
+def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: Stats,
+            profile_dist_m: np.ndarray, profile_ele_m: np.ndarray) -> Image.Image:
+    bg = tuple(round(c * 255) for c in hex_rgb(style.background))
+    ink = tuple(round(c * 255) for c in hex_rgb(style.text))
+    muted = tuple(round(c * 255) for c in hex_rgb(style.muted))
+    accent = tuple(round(c * 255) for c in hex_rgb(style.profile_fill))
+
+    img = Image.new("RGB", (page.W, page.H), bg)
+    left, top, aw, ah = page.art_box
+
+    # The render's shadow catcher is black with alpha; soften it slightly.
+    art = feather(art_rgba.convert("RGBA"))
+    if art.width != aw:
+        art = art.resize((aw, round(art.height * aw / art.width)), Image.LANCZOS)
+    # A wide block renders shorter than the box: centre it in the space.
+    img.paste(art, (left, top + max(0, (ah - art.height) // 2)), art)
+
+    d = ImageDraw.Draw(img)
+    cx = page.W // 2
+    m = page.margin
+    y = top + ah + page.u(0.075)
+
+    # Title and subtitle.
+    title = text.title.upper()
+    tsize = page.u(0.068)
+    tf = font("InterDisplay-SemiBold.otf", tsize)
+    while tf.getlength(title) * 1.15 > page.W - 2 * m and tsize > page.u(0.03):
+        tsize = round(tsize * 0.94)
+        tf = font("InterDisplay-SemiBold.otf", tsize)
+    tracked(d, (cx, y), title, tf, ink, tracking=0.12, anchor="c")
+    y += page.u(0.040)
+    if text.subtitle:
+        sf = font("Inter-Light.otf", page.u(0.0185))
+        tracked(d, (cx, y), text.subtitle.upper(), sf, muted, tracking=0.28, anchor="c")
+    y += page.u(0.040)
+
+    # Elevation profile.
+    ph = page.u(0.075)
+    pw = page.W - 2 * m
+    _profile(img, (m, y, pw, ph), profile_dist_m, profile_ele_m, accent, bg)
+    y += ph + page.u(0.050)
+
+    # Stats row: label above, value below, evenly spaced columns.
+    items = stat_items(stats)
+    col_w = pw / len(items)
+    lf = font("Inter-Medium.otf", page.u(0.0105))
+    vf = font("InterDisplay-Light.otf", page.u(0.034))
+    uf = font("Inter-Light.otf", page.u(0.016))
+    for i, (label, value, unit) in enumerate(items):
+        x = m + col_w * (i + 0.5)
+        tracked(d, (x, y), label, lf, muted, tracking=0.22, anchor="c")
+        vy = y + page.u(0.046)
+        vw = vf.getlength(value)
+        uw = uf.getlength(unit) + (page.u(0.006) if unit else 0)
+        x0 = x - (vw + uw) / 2
+        d.text((x0, vy), value, font=vf, fill=ink, anchor="ls")
+        if unit:
+            d.text((x0 + vw + page.u(0.006), vy), unit, font=uf, fill=muted, anchor="ls")
+        if i:
+            sx = round(m + col_w * i)
+            d.line([(sx, y - page.u(0.012)), (sx, vy + page.u(0.004))], fill=muted, width=max(1, page.u(0.0004)))
+
+    # Footer.
+    if text.footer:
+        ff = font("Inter-Regular.otf", page.u(0.0095))
+        tracked(d, (cx, page.H - round(m * 0.75)), text.footer.upper(), ff, muted, tracking=0.3, anchor="c")
+    return img
+
+
+def feather(art: Image.Image, frac: float = 0.03) -> Image.Image:
+    """Fade the render's alpha to zero at its edges so floor shadows never end in a hard line."""
+    w, h = art.size
+    f = max(2, round(min(w, h) * frac))
+    ramp_x = np.clip(np.minimum(np.arange(w), np.arange(w)[::-1]) / f, 0, 1)
+    ramp_y = np.clip(np.minimum(np.arange(h), np.arange(h)[::-1]) / f, 0, 1)
+    mask = np.outer(ramp_y, ramp_x)
+    mask = mask * mask * (3 - 2 * mask)  # smoothstep
+    a = np.asarray(art)[..., 3].astype(np.float32) * mask
+    out = art.copy()
+    out.putalpha(Image.fromarray(a.round().astype(np.uint8)))
+    return out
+
+
+def _profile(img: Image.Image, box, dist, ele, colour, bg):
+    x, y, w, h = box
+    # Draw at 3x then downsample for clean anti-aliasing.
+    k = 3
+    layer = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    lo, hi = float(ele.min()), float(ele.max())
+    span = max(hi - lo, 1.0)
+    floor = lo - span * 0.15
+    xs = (dist - dist[0]) / max(dist[-1] - dist[0], 1) * (w * k - 1)
+    ys = (1 - (ele - floor) / (hi - floor)) * (h * k - 1)
+    pts = list(zip(xs.tolist(), ys.tolist()))
+    d.polygon(pts + [(w * k - 1, h * k - 1), (0, h * k - 1)], fill=colour + (46,))
+    d.line(pts, fill=colour + (255,), width=max(2, round(h * k * 0.018)), joint="curve")
+    layer = layer.resize((w, h), Image.LANCZOS)
+    img.paste(layer, (x, y), layer)
+    # Hairline baseline.
+    ImageDraw.Draw(img).line([(x, y + h), (x + w, y + h)], fill=colour, width=max(1, round(h * 0.006)))
+
+
+def export_sizes(master: Image.Image, out_dir: Path, stem: str, sizes: list[str]) -> list[Path]:
+    """Scale the master down to each A-size at 300 dpi."""
+    out = []
+    for name in sizes:
+        wpx, hpx = A_SIZES_PX[name]
+        im = master if master.size == (wpx, hpx) else master.resize((wpx, hpx), Image.LANCZOS)
+        p = out_dir / f"{stem}_{name}_300dpi.png"
+        im.save(p, dpi=(DPI, DPI), optimize=False)
+        out.append(p)
+    return out
