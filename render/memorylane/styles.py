@@ -26,6 +26,9 @@ class Style:
     finish: str
     profile_fill: str
     water: str = "#C9D6D6"
+    route_flat: str = "#F0A46C"   # route colour on flat ground (gradient ramps to `route`)
+    halo: str = "#FFFFFF"         # outline behind the route
+    slope_tint: str | None = None  # colour steep slopes lean towards
     sun_strength: float = 3.2
     sun_elevation: float = 32.0   # degrees above horizon
     world_strength: float = 0.55
@@ -33,6 +36,28 @@ class Style:
 
 
 STYLES: dict[str, Style] = {
+    "sage": Style(
+        name="sage",
+        background="#F5F1E8",
+        text="#1F2622",
+        muted="#7E857F",
+        terrain=((0.0, "#F1ECE0"), (0.15, "#E4E3D6"), (0.4, "#C4CCC0"),
+                 (0.7, "#A3B1A7"), (1.0, "#D9DED8")),
+        contour="#66746B",
+        contour_alpha=0.16,
+        sides="#B9BFB5",
+        route="#C92E10",
+        route_glow=0.1,
+        start="#D23A1C",
+        finish="#D23A1C",
+        profile_fill="#D23A1C",
+        water="#BCD6E0",
+        route_flat="#EC9A62",
+        halo="#FFF9F0",
+        slope_tint="#7F9187",
+        sun_strength=3.6,
+        sun_elevation=30.0,
+    ),
     "paper": Style(
         name="paper",
         background="#F4F0E8",
@@ -65,6 +90,8 @@ STYLES: dict[str, Style] = {
         finish="#FFB23E",
         profile_fill="#FFB23E",
         water="#0A121D",
+        route_flat="#9C7A45",
+        halo="#0E1826",
         sun_strength=2.6,
         sun_elevation=26.0,
         world_strength=0.35,

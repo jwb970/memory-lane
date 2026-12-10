@@ -7,3 +7,4 @@
 
 These are stand-ins: the build sandbox could not download UK race GPX files.
 Drop your own exports (Strava: activity > ⋯ > Export GPX) in this folder.
+| `alpe-d-huez.gpx` | 50 km recorded ride over Col de Sarenne and up the 21 hairpins (18 Jul 2019). The main test route for the landscape mode. | From the `rayshaderanimate` R package (GPL-2+). For internal testing only: don't ship it or use it in marketing. |

@@ -33,9 +33,12 @@ the Testing panel or with `cd render && pytest`.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--style` | `paper` | `paper` (warm off-white), `midnight` (navy, glowing route), `alpine` (green/rock/snow) |
+| `--mode` | `landscape` | `landscape`: full-bleed terrain, low camera looking up the climb. `block`: the terrain diorama from v1 |
+| `--style` | `sage` | `sage` (cream valleys, grey-green slopes), `paper`, `midnight`, `alpine` |
+| `--gradient-colour` | off | Colour the route by steepness: pale on the flat, deep red on the steep |
+| `--no-labels` | off | Hide the altitude labels (start, summit, finish) |
 | `--title`, `--subtitle`, `--footer` | from the GPX | Text on the print. Subtitle defaults to the date, footer to start coordinates |
-| `--azimuth` | `180` | Where the camera stands (degrees from north; 180 = looking north from the south) |
+| `--azimuth` | auto | Camera bearing in degrees. Landscape mode stands at the low end of the route looking up the climb |
 | `--elevation` | `38` | Camera angle above the horizon |
 | `--exaggeration` | auto | Vertical stretch. Auto lifts gentle ground more than big mountains |
 | `--samples` | `64` | Render quality vs time |

@@ -24,16 +24,22 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--title", help="big title (default: name in the GPX file)")
     r.add_argument("--subtitle", help="line under the title (default: the date)")
     r.add_argument("--footer", help="small line at the bottom (default: start coordinates)")
-    r.add_argument("--style", default="paper", choices=sorted(styles.STYLES))
+    r.add_argument("--style", default="sage", choices=sorted(styles.STYLES))
+    r.add_argument("--mode", default="landscape", choices=["landscape", "block"],
+                   help="landscape: full-bleed, low camera up the climb; block: terrain diorama")
     r.add_argument("--out", type=Path, default=Path("out"))
     r.add_argument("--preview", type=float, default=0.0, metavar="SCALE",
                    help="render a quick proof at this fraction of A1 (e.g. 0.25); no size exports")
     r.add_argument("--sizes", default="A1,A2,A3,A4,A5", help="sizes to export from the A1 master")
     r.add_argument("--samples", type=int, default=64, help="Cycles samples (quality vs time)")
-    r.add_argument("--azimuth", type=float, default=180.0, help="camera direction, degrees (180 = from the south)")
-    r.add_argument("--elevation", type=float, default=38.0, help="camera height angle, degrees")
+    r.add_argument("--azimuth", type=float, default=None,
+                   help="camera bearing, degrees (default: landscape looks up the climb, block from the south)")
+    r.add_argument("--elevation", type=float, default=None, help="camera height angle, degrees")
     r.add_argument("--exaggeration", type=float, default=None, help="vertical exaggeration (default: automatic)")
     r.add_argument("--threads", type=int, default=0)
+    r.add_argument("--gradient-colour", action="store_true",
+                   help="colour the route by steepness (pale on the flat, deep on the steep)")
+    r.add_argument("--no-labels", action="store_true", help="hide the altitude labels")
     a = ap.parse_args(argv)
     if a.cmd == "render":
         render_cmd(a)
@@ -45,7 +51,11 @@ def render_cmd(a: argparse.Namespace) -> None:
     trk = track.load_gpx(a.gpx)
     print(f"track: {len(trk.lat)} points, {trk.length_m / 1000:.2f} km")
 
-    terrain = dem.terrain_around(trk.lat, trk.lon)
+    if a.mode == "landscape":
+        terrain = dem.terrain_around(trk.lat, trk.lon, margin=1.2, min_margin_m=2500, max_aspect=1.2,
+                                     max_cells=1600)
+    else:
+        terrain = dem.terrain_around(trk.lat, trk.lon)
     print(f"terrain: {terrain.z.shape[1]}x{terrain.z.shape[0]} grid, "
           f"{terrain.width_m / 1000:.1f} x {terrain.height_m / 1000:.1f} km, "
           f"{terrain.z.min():.0f}-{terrain.z.max():.0f} m")
@@ -71,11 +81,26 @@ def render_cmd(a: argparse.Namespace) -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     art_png = a.out / f"{stem}_art.png"
 
-    from . import scene  # imports bpy; keep it out of the light commands
-    facts = scene.render(terrain, np.stack([x, y], 1), style, art_png, (aw, ah),
-                         view=scene.View(azimuth=a.azimuth, elevation=a.elevation,
-                                         exaggeration=a.exaggeration),
-                         samples=a.samples, threads=a.threads)
+    marks = None
+    if a.mode == "landscape":
+        from . import landscape  # imports bpy; keep it out of the light commands
+        shot = landscape.Shot(azimuth=a.azimuth, gradient_colour=a.gradient_colour)
+        if a.elevation is not None:
+            shot.elevation = a.elevation
+        if a.exaggeration is not None:
+            shot.exaggeration = a.exaggeration
+        facts = landscape.render_landscape(terrain, np.stack([x, y], 1), dist, ele, style, art_png,
+                                           (aw, ah), shot=shot, samples=a.samples, threads=a.threads)
+        marks = {**facts, "full_bleed": True, "labels": not a.no_labels}
+    else:
+        from . import scene
+        view = scene.View(exaggeration=a.exaggeration)
+        if a.azimuth is not None:
+            view.azimuth = a.azimuth
+        if a.elevation is not None:
+            view.elevation = a.elevation
+        facts = scene.render(terrain, np.stack([x, y], 1), style, art_png, (aw, ah),
+                             view=view, samples=a.samples, threads=a.threads)
 
     text = layout.Text(
         title=a.title or trk.name or a.gpx.stem.replace("-", " "),
@@ -83,7 +108,7 @@ def render_cmd(a: argparse.Namespace) -> None:
         (stats.date.strftime("%-d %B %Y") if stats.date else ""),
         footer=a.footer if a.footer is not None else _coords(trk.lat[0], trk.lon[0]),
     )
-    poster = layout.compose(Image.open(art_png), page, style, text, stats, dist, ele)
+    poster = layout.compose(Image.open(art_png), page, style, text, stats, dist, ele, marks)
 
     if a.preview:
         out = a.out / f"{stem}.png"

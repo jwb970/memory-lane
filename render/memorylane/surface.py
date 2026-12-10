@@ -25,7 +25,7 @@ def ramp(t: np.ndarray, stops) -> np.ndarray:
     return np.stack([np.interp(t, pos, cols[:, k]) for k in range(3)], axis=-1)
 
 
-def build_texture(z: np.ndarray, style: Style, width_px: int) -> np.ndarray:
+def build_texture(z: np.ndarray, style: Style, width_px: int, cell_m: float | None = None) -> np.ndarray:
     """RGB float image [rows, cols, 3], row 0 = south edge (matches grid order)."""
     f = max(1.0, width_px / z.shape[1])
     zz = zoom(z, f, order=3) if f > 1.01 else z.astype(np.float32)
@@ -36,6 +36,13 @@ def build_texture(z: np.ndarray, style: Style, width_px: int) -> np.ndarray:
     t = np.clip((zz - lo) / max(hi - lo, 1.0), 0, 1)
     rgb = ramp(t, style.terrain)
     rgb[~land] = hex_rgb(style.water)
+
+    # Steep ground takes the slope colour, so mountainsides read against valleys.
+    if cell_m and style.slope_tint:
+        gy_, gx_ = np.gradient(zz, cell_m / f)
+        steep = np.clip(np.hypot(gx_, gy_) / 0.9, 0, 1) ** 0.8
+        st = np.array(hex_rgb(style.slope_tint))
+        rgb = rgb * (1 - steep[..., None] * 0.55) + st * steep[..., None] * 0.55
 
     # Contours: distance (in pixels) from each pixel to the nearest contour level.
     interval = contour_interval(hi - lo)

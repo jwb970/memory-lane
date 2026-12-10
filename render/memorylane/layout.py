@@ -102,7 +102,8 @@ def stat_items(stats: Stats) -> list[tuple[str, str, str]]:
 
 
 def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: Stats,
-            profile_dist_m: np.ndarray, profile_ele_m: np.ndarray) -> Image.Image:
+            profile_dist_m: np.ndarray, profile_ele_m: np.ndarray,
+            marks: dict | None = None) -> Image.Image:
     bg = tuple(round(c * 255) for c in hex_rgb(style.background))
     ink = tuple(round(c * 255) for c in hex_rgb(style.text))
     muted = tuple(round(c * 255) for c in hex_rgb(style.muted))
@@ -112,11 +113,17 @@ def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: 
     left, top, aw, ah = page.art_box
 
     # The render's shadow catcher is black with alpha; soften it slightly.
-    art = feather(art_rgba.convert("RGBA"))
+    art = art_rgba.convert("RGBA")
+    if not (marks and marks.get("full_bleed")):
+        art = feather(art)
+    k = aw / art.width
     if art.width != aw:
-        art = art.resize((aw, round(art.height * aw / art.width)), Image.LANCZOS)
+        art = art.resize((aw, round(art.height * k)), Image.LANCZOS)
     # A wide block renders shorter than the box: centre it in the space.
-    img.paste(art, (left, top + max(0, (ah - art.height) // 2)), art)
+    oy = top + max(0, (ah - art.height) // 2)
+    img.paste(art, (left, oy), art)
+    if marks:
+        _marks(img, page, style, marks, left, oy, k, profile_ele_m)
 
     d = ImageDraw.Draw(img)
     cx = page.W // 2
@@ -168,6 +175,46 @@ def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: 
         ff = font("Inter-Regular.otf", page.u(0.0095))
         tracked(d, (cx, page.H - round(m * 0.75)), text.footer.upper(), ff, muted, tracking=0.3, anchor="c")
     return img
+
+
+def _marks(img, page, style, marks, ox, oy, k, ele):
+    """Start ring, finish dot and altitude labels, drawn flat on top of the render."""
+    d = ImageDraw.Draw(img)
+    red = tuple(round(c * 255) for c in hex_rgb(style.route))
+    halo = tuple(round(c * 255) for c in hex_rgb(style.halo))
+    ink = tuple(round(c * 255) for c in hex_rgb(style.text))
+
+    def at(key):
+        x, y = marks[key]
+        return ox + x * k, oy + y * k
+
+    r = page.u(0.011)
+    sx, sy = at("px_start")
+    fx, fy = at("px_finish")
+    loop = marks.get("loop", False) or np.hypot(sx - fx, sy - fy) < r * 2
+    if not loop:
+        d.ellipse([fx - r * 0.85, fy - r * 0.85, fx + r * 0.85, fy + r * 0.85], fill=red,
+                  outline=halo, width=page.u(0.0025))
+    d.ellipse([sx - r, sy - r, sx + r, sy + r], fill=halo, outline=red, width=page.u(0.0042))
+
+    lf = font("Inter-SemiBold.otf", page.u(0.0135))
+    sw = page.u(0.0028)
+
+    def label(x, y, txt, above=True):
+        dy = -r * 1.9 if above else r * 2.6
+        d.text((x, y + dy), txt, font=lf, fill=ink, anchor="ms", stroke_width=sw, stroke_fill=halo)
+
+    if not marks.get("labels", True):
+        return
+    label(sx, sy, f"{ele[0]:,.0f} m", above=False)
+    tx, ty = at("px_summit")
+    i = marks.get("summit_index", int(np.argmax(ele)))
+    if np.hypot(tx - sx, ty - sy) > r * 6:
+        d.polygon([(tx, ty - r * 0.9), (tx - r * 0.55, ty + r * 0.1), (tx + r * 0.55, ty + r * 0.1)],
+                  fill=ink)
+        label(tx, ty - r * 0.6, f"{ele[i]:,.0f} m")
+    if not loop and np.hypot(fx - tx, fy - ty) > r * 6:
+        label(fx, fy, f"{ele[-1]:,.0f} m")
 
 
 def feather(art: Image.Image, frac: float = 0.03) -> Image.Image:
