@@ -97,7 +97,7 @@ def render_cmd(a: argparse.Namespace) -> None:
         if not a.no_map:
             from . import osm
             try:
-                features = osm.features_for(terrain)
+                features = osm.features_for(terrain, np.stack([x, y], 1))
                 print(f"map: {len(features.rivers)} rivers, {len(features.lakes)} lakes, "
                       f"{len(features.roads)} roads, {len(features.trails)} trails")
                 legs = osm.classify_route(np.stack([x, y], 1), dist, features, terrain)

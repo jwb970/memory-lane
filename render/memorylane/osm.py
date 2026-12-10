@@ -24,8 +24,7 @@ from .dem import LocalFrame, Terrain
 ENDPOINTS = [e for e in os.environ.get("MEMORYLANE_OVERPASS", "").split(",") if e] or [
     "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
-    "https://overpass-api.de/api/interpreter",
-]
+]  # overpass-api.de bans many cloud addresses; add it back via MEMORYLANE_OVERPASS if yours works
 CACHE = Path(os.environ.get("MEMORYLANE_CACHE", Path.home() / ".cache" / "memorylane")) / "osm"
 
 # Road classes, biggest first. Width is drawn width in metres on the texture.
@@ -48,46 +47,154 @@ class Features:
     trails: list[tuple[np.ndarray, float]] = field(default_factory=list)
 
 
-def query(south: float, west: float, north: float, east: float) -> dict:
-    bbox = f"{south:.5f},{west:.5f},{north:.5f},{east:.5f}"
-    hw = "|".join(list(ROADS) + list(TRAILS))
-    q = f"""[out:json][timeout:120];
-(
-  way["waterway"~"^(river|canal|stream)$"]({bbox});
-  way["natural"="water"]({bbox});
-  relation["natural"="water"]({bbox});
-  way["landuse"="reservoir"]({bbox});
-  way["highway"~"^({hw})$"]({bbox});
-);
-out geom qt;"""
+def _overpass(q: str) -> dict:
     key = hashlib.sha1(q.encode()).hexdigest()[:16]
     path = CACHE / f"{key}.json"
     if path.exists():
         return json.loads(path.read_text())
     last = None
-    for url in ENDPOINTS:
-        # Public Overpass servers often drop connections from cloud machines; keep trying.
-        for attempt in range(int(os.environ.get("MEMORYLANE_OVERPASS_TRIES", "10"))):
-            try:
-                r = requests.post(url, data={"data": q}, timeout=180)
-                body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-                if r.status_code == 200 and "elements" in body:
-                    CACHE.mkdir(parents=True, exist_ok=True)
-                    path.write_text(r.text)
-                    return body
-                last = f"{url}: HTTP {r.status_code} {str(body.get('error', ''))[:120]}"
-                if "banned" in last:
-                    break  # this server refuses us for good; try the next one
-            except requests.RequestException as e:  # connection reset, timeout
-                last = f"{url}: {e.__class__.__name__}"
-            time.sleep(min(4 + 3 * attempt, 20))
+    tries = int(os.environ.get("MEMORYLANE_OVERPASS_TRIES", "8"))
+    # Public Overpass servers often fail or drop connections; rotate and keep trying.
+    for attempt in range(tries):
+        url = ENDPOINTS[attempt % len(ENDPOINTS)]
+        try:
+            r = requests.post(url, data={"data": q}, timeout=150)
+            ctype = r.headers.get("content-type", "")
+            body = r.json() if ctype.startswith("application/json") else {}
+            if r.status_code == 200 and "elements" in body:
+                CACHE.mkdir(parents=True, exist_ok=True)
+                path.write_text(r.text)
+                return body
+            last = f"{url}: HTTP {r.status_code} {str(body.get('error', ''))[:100]}"
+        except (requests.RequestException, ValueError) as e:
+            last = f"{url}: {e.__class__.__name__}"
+        print(f"  map download retry {attempt + 1}/{tries} ({last})", flush=True)
+        # 429 = rate limited: back right off before asking again.
+        time.sleep(40 if " 429" in (last or "") else min(3 + 2 * attempt, 15))
     raise RuntimeError(f"OpenStreetMap download failed ({last})")
 
 
-def features_for(terrain: Terrain) -> Features:
+def query(south: float, west: float, north: float, east: float, trails: bool = True) -> dict:
+    """Three small queries (water, roads, trails) so one failure doesn't sink the rest."""
+    bbox = f"{south:.4f},{west:.4f},{north:.4f},{east:.4f}"
+    parts = [
+        f'''[out:json][timeout:90];(way["waterway"~"^(river|canal|stream)$"]({bbox});
+way["natural"="water"]({bbox});relation["natural"="water"]({bbox});
+way["landuse"="reservoir"]({bbox}););out geom qt;''',
+        f'''[out:json][timeout:90];way["highway"~"^({"|".join(ROADS)})$"]({bbox});out geom qt;''',
+    ]
+    if trails:
+        parts.append(f'''[out:json][timeout:90];way["highway"~"^(track|cycleway|bridleway|path)$"]({bbox});out geom qt;''')
+    elements = []
+    for q in parts:
+        elements += _overpass(q)["elements"]
+    return {"elements": elements}
+
+
+GEOFABRIK = "https://download.geofabrik.de"
+
+
+def _geofabrik_region(south, west, north, east) -> tuple[str, str]:
+    """Smallest Geofabrik extract whose outline contains the box: (id, pbf url)."""
+    idx_path = CACHE / "geofabrik-index-v1-nogeom.json"
+    shp_path = CACHE / "geofabrik-index-v1.json"
+    if not shp_path.exists():
+        CACHE.mkdir(parents=True, exist_ok=True)
+        r = requests.get(f"{GEOFABRIK}/index-v1.json", timeout=120)
+        r.raise_for_status()
+        shp_path.write_bytes(r.content)
+    del idx_path
+    index = json.loads(shp_path.read_text())
+    corners = [(west, south), (east, south), (west, north), (east, north)]
+    best = None
+    for feat in index["features"]:
+        props, geom = feat["properties"], feat.get("geometry")
+        url = props.get("urls", {}).get("pbf")
+        if not geom or not url:
+            continue
+        polys = geom["coordinates"] if geom["type"] == "MultiPolygon" else [geom["coordinates"]]
+        if all(any(_in_ring(c, poly[0]) for poly in polys) for c in corners):
+            area = sum(_ring_area(poly[0]) for poly in polys)
+            if best is None or area < best[0]:
+                best = (area, props["id"], url)
+    if best is None:
+        raise RuntimeError("no Geofabrik region covers this route")
+    return best[1], best[2]
+
+
+def _in_ring(pt, ring) -> bool:
+    x, y = pt
+    inside = False
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1 + 1e-15) + x1:
+            inside = not inside
+    return inside
+
+
+def _ring_area(ring) -> float:
+    a = np.array(ring)
+    return float(abs(np.dot(a[:, 0], np.roll(a[:, 1], 1)) - np.dot(a[:, 1], np.roll(a[:, 0], 1))) / 2)
+
+
+def query_geofabrik(south, west, north, east, trails: bool = True) -> dict:
+    """Same output shape as Overpass, read from a cached regional .osm.pbf file."""
+    import osmium
+
+    bbox = (round(south, 4), round(west, 4), round(north, 4), round(east, 4))
+    key = hashlib.sha1(repr(("gf", bbox, trails)).encode()).hexdigest()[:16]
+    out_path = CACHE / f"{key}.json"
+    if out_path.exists():
+        return json.loads(out_path.read_text())
+    region, url = _geofabrik_region(south, west, north, east)
+    pbf = CACHE / f"{region.replace('/', '_')}-latest.osm.pbf"
+    if not pbf.exists():
+        print(f"  downloading OpenStreetMap region {region} (one-off) ...", flush=True)
+        with requests.get(url, stream=True, timeout=300) as r:
+            r.raise_for_status()
+            tmp = pbf.with_suffix(".part")
+            with open(tmp, "wb") as fh:
+                for chunk in r.iter_content(1 << 22):
+                    fh.write(chunk)
+            tmp.rename(pbf)
+    hw_ok = set(ROADS) | ({"track", "cycleway", "bridleway", "path"} if trails else set())
+    elements = []
+    fp = (osmium.FileProcessor(str(pbf), osmium.osm.WAY)
+          .with_locations()
+          .with_filter(osmium.filter.KeyFilter("waterway", "natural", "landuse", "highway")))
+    for w in fp:
+        t = w.tags
+        keep = (t.get("waterway") in RIVERS or t.get("natural") == "water"
+                or t.get("landuse") == "reservoir" or t.get("highway") in hw_ok)
+        if not keep:
+            continue
+        try:
+            geom = [{"lat": n.lat, "lon": n.lon} for n in w.nodes]
+        except osmium.InvalidLocationError:
+            continue
+        if not any(south <= g["lat"] <= north and west <= g["lon"] <= east for g in geom):
+            continue
+        elements.append({"type": "way", "tags": dict(t), "geometry": geom})
+    data = {"elements": elements}
+    out_path.write_text(json.dumps(data))
+    return data
+
+
+def features_for(terrain: Terrain, route_xy: np.ndarray | None = None, pad: float = 0.45) -> Features:
+    """Map features for the area that shows on the print: the route's box plus some
+    padding (the far terrain fades out anyway), clipped to the terrain grid."""
     f = terrain.frame
-    lat_a, lon_a = f.to_latlon(terrain.x[[0, -1, 0, -1]], terrain.y[[0, 0, -1, -1]])
-    data = query(min(lat_a), min(lon_a), max(lat_a), max(lon_a))
+    if route_xy is not None:
+        x0, y0 = route_xy.min(0)
+        x1, y1 = route_xy.max(0)
+        p = pad * max(x1 - x0, y1 - y0, 1000)
+        x0, x1 = max(x0 - p, terrain.x[0]), min(x1 + p, terrain.x[-1])
+        y0, y1 = max(y0 - p, terrain.y[0]), min(y1 + p, terrain.y[-1])
+    else:
+        x0, x1, y0, y1 = terrain.x[0], terrain.x[-1], terrain.y[0], terrain.y[-1]
+    lat_a, lon_a = f.to_latlon(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]))
+    box = (min(lat_a), min(lon_a), max(lat_a), max(lon_a))
+    source = os.environ.get("MEMORYLANE_OSM_SOURCE", "geofabrik")
+    data = query_geofabrik(*box) if source == "geofabrik" else query(*box)
     return parse(data, f)
 
 

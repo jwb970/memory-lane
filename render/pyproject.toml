@@ -12,6 +12,7 @@ dependencies = [
     "pyproj>=3.6",
     "pillow>=11",
     "requests>=2.31",
+    "osmium>=4.0",
 ]
 
 [project.optional-dependencies]
