@@ -35,6 +35,8 @@ class Text:
     title: str
     subtitle: str = ""
     footer: str = ""
+    personal: str = ""          # e.g. "JAMIE POLLARD · 3:41:07"
+    time_text: str | None = None  # finish time for the stats row, overrides the GPX time
 
 
 @dataclass
@@ -90,11 +92,19 @@ def fmt_duration(td: timedelta | None) -> str:
     return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
-def stat_items(stats: Stats) -> list[tuple[str, str, str]]:
+def stat_items(stats: Stats, units: str = "metric", time_text: str | None = None) -> list[tuple[str, str, str]]:
     """(label, value, unit) for the stats row; skips what we don't know."""
-    items = [("DISTANCE", f"{stats.distance_km:,.1f}", "km"),
-             ("ELEVATION GAIN", f"{stats.ascent_m:,.0f}", "m"),
-             ("HIGHEST POINT", f"{stats.max_ele_m:,.0f}", "m")]
+    if units == "imperial":
+        items = [("DISTANCE", f"{stats.distance_km / 1.609344:,.1f}", "mi"),
+                 ("ELEVATION GAIN", f"{stats.ascent_m * 3.28084:,.0f}", "ft"),
+                 ("HIGHEST POINT", f"{stats.max_ele_m * 3.28084:,.0f}", "ft")]
+    else:
+        items = [("DISTANCE", f"{stats.distance_km:,.1f}", "km"),
+                 ("ELEVATION GAIN", f"{stats.ascent_m:,.0f}", "m"),
+                 ("HIGHEST POINT", f"{stats.max_ele_m:,.0f}", "m")]
+    if time_text:
+        items.append(("TIME", time_text, ""))
+        return items
     t = stats.moving_time or stats.elapsed_time
     if t and t.total_seconds() > 60:
         items.append(("TIME", fmt_duration(t), ""))
@@ -103,7 +113,8 @@ def stat_items(stats: Stats) -> list[tuple[str, str, str]]:
 
 def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: Stats,
             profile_dist_m: np.ndarray, profile_ele_m: np.ndarray,
-            marks: dict | None = None, credits: str = "") -> Image.Image:
+            marks: dict | None = None, credits: str = "", profile: bool = True,
+            units: str = "metric") -> Image.Image:
     bg = tuple(round(c * 255) for c in hex_rgb(style.background))
     ink = tuple(round(c * 255) for c in hex_rgb(style.text))
     muted = tuple(round(c * 255) for c in hex_rgb(style.muted))
@@ -146,14 +157,23 @@ def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: 
         tracked(d, (cx, y), text.subtitle.upper(), sf, muted, tracking=0.28, anchor="c")
     y += page.u(0.040)
 
-    # Elevation profile.
-    ph = page.u(0.075)
+    if text.personal:
+        pf = font("Inter-Medium.otf", page.u(0.0145))
+        tracked(d, (cx, y - page.u(0.006)), text.personal.upper(), pf, ink, tracking=0.2, anchor="c")
+        y += page.u(0.030)
+
+    # Elevation profile (optional).
     pw = page.W - 2 * m
-    _profile(img, (m, y, pw, ph), profile_dist_m, profile_ele_m, accent, bg)
-    y += ph + page.u(0.050)
+    if profile:
+        ph = page.u(0.075)
+        _profile(img, (m, y, pw, ph), profile_dist_m, profile_ele_m, accent, bg)
+        y += ph + page.u(0.050)
+    else:
+        d.line([(m + pw * 0.3, y), (m + pw * 0.7, y)], fill=muted, width=max(1, page.u(0.0005)))
+        y += page.u(0.055)
 
     # Stats row: label above, value below, evenly spaced columns.
-    items = stat_items(stats)
+    items = stat_items(stats, units, text.time_text)
     col_w = pw / len(items)
     lf = font("Inter-Medium.otf", page.u(0.0105))
     vf = font("InterDisplay-Light.otf", page.u(0.034))
@@ -208,43 +228,135 @@ def _legend(img, page, style, km, y):
 
 
 def _marks(img, page, style, marks, ox, oy, k, ele):
-    """Start ring, finish dot and altitude labels, drawn flat on top of the render."""
+    """Markers and labels drawn flat on top of the render: place names, distance markers,
+    T1/T2 badges, start/finish markers and altitude labels."""
     d = ImageDraw.Draw(img)
     red = tuple(round(c * 255) for c in hex_rgb(style.route))
     halo = tuple(round(c * 255) for c in hex_rgb(style.halo))
     ink = tuple(round(c * 255) for c in hex_rgb(style.text))
+    muted = tuple(round(c * 255) for c in hex_rgb(style.muted))
+    boxes: list[tuple[float, float, float, float]] = []
 
-    def at(key):
-        x, y = marks[key]
-        return ox + x * k, oy + y * k
+    def free(b, grow=0.0):
+        x0, y0, x1, y1 = b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow
+        return all(x1 < c[0] or x0 > c[2] or y1 < c[1] or y0 > c[3] for c in boxes)
+
+    def at(xy):
+        return ox + xy[0] * k, oy + xy[1] * k
 
     r = page.u(0.011)
-    sx, sy = at("px_start")
-    fx, fy = at("px_finish")
+    imperial = marks.get("units") == "imperial"
+
+    def height(m: float) -> str:
+        return f"{m * 3.28084:,.0f} ft" if imperial else f"{m:,.0f} m"
+
+    sx, sy = at(marks["px_start"])
+    fx, fy = at(marks["px_finish"])
     loop = marks.get("loop", False) or np.hypot(sx - fx, sy - fy) < r * 2
-    if not loop:
-        d.ellipse([fx - r * 0.85, fy - r * 0.85, fx + r * 0.85, fy + r * 0.85], fill=red,
-                  outline=halo, width=page.u(0.0025))
-    d.ellipse([sx - r, sy - r, sx + r, sy + r], fill=halo, outline=red, width=page.u(0.0042))
+    for (x, y) in ((sx, sy), (fx, fy)):
+        boxes.append((x - r * 2, y - r * 2, x + r * 2, y + r * 2))
+    sw = page.u(0.0028)
+
+    # Place names and peaks: small, muted, never over the route ends or each other.
+    pf = font("Inter-Medium.otf", page.u(0.0105))
+    pk = font("Inter-Regular.otf", page.u(0.0095))
+    for name, kind, elev, px in marks.get("places_px", []):
+        x, y = at(px)
+        txt = name.upper() if kind != "peak" else name
+        f_ = pf if kind != "peak" else pk
+        tw = f_.getlength(txt)
+        b = (x - tw / 2, y - f_.size * 1.9, x + tw / 2, y + f_.size * (1.3 if elev else 0.3))
+        if not free(b, page.u(0.004)):
+            continue
+        boxes.append(b)
+        if kind == "peak":
+            d.polygon([(x, y - r * 0.55), (x - r * 0.4, y + r * 0.1), (x + r * 0.4, y + r * 0.1)], fill=muted)
+            d.text((x, y - r * 0.8), txt, font=f_, fill=ink, anchor="ms", stroke_width=sw, stroke_fill=halo)
+            if elev:
+                d.text((x, y + r * 1.4), height(float(elev)), font=pk, fill=muted, anchor="ms",
+                       stroke_width=sw, stroke_fill=halo)
+        else:
+            d.ellipse([x - r * 0.22, y - r * 0.22, x + r * 0.22, y + r * 0.22], fill=ink)
+            tracked(d, (x, y - r * 0.6), txt, f_, ink, tracking=0.12, anchor="c")
+
+    # Distance markers: small numbered discs along the line.
+    df = font("Inter-SemiBold.otf", page.u(0.0082))
+    for lbl, px in marks.get("distance_px", []):
+        x, y = at(px)
+        rr = r * 0.78
+        b = (x - rr, y - rr, x + rr, y + rr)
+        if not free(b):
+            continue
+        boxes.append(b)
+        d.ellipse(b, fill=halo, outline=red, width=page.u(0.0018))
+        d.text((x, y + df.size * 0.36), lbl, font=df, fill=ink, anchor="ms")
+
+    # Triathlon transitions.
+    tf = font("Inter-SemiBold.otf", page.u(0.0095))
+    for lbl, px in marks.get("transitions_px", []):
+        x, y = at(px)
+        w2 = tf.getlength(lbl) / 2 + r * 0.45
+        b = (x - w2, y - r * 2.4, x + w2, y - r * 0.9)
+        d.line([(x, y), (x, y - r * 0.9)], fill=ink, width=page.u(0.0015))
+        d.rounded_rectangle(b, radius=r * 0.3, fill=ink)
+        d.text((x, b[3] - (b[3] - b[1]) * 0.28), lbl, font=tf, fill=halo, anchor="ms")
+        boxes.append(b)
+
+    # Start and finish.
+    style_m = marks.get("markers", "ring")
+    if style_m == "flag":
+        def flag(x, y, colour, chequer=False):
+            pole = r * 3.2
+            d.line([(x, y), (x, y - pole)], fill=ink, width=page.u(0.0022))
+            fw, fh = r * 2.0, r * 1.3
+            if chequer:
+                n = 4
+                for i in range(n):
+                    for j in range(3):
+                        c = ink if (i + j) % 2 == 0 else halo
+                        d.rectangle([x + fw * i / n, y - pole + fh * j / 3,
+                                     x + fw * (i + 1) / n, y - pole + fh * (j + 1) / 3], fill=c)
+            else:
+                d.polygon([(x, y - pole), (x + fw, y - pole + fh / 2), (x, y - pole + fh)], fill=colour)
+            d.ellipse([x - r * 0.3, y - r * 0.3, x + r * 0.3, y + r * 0.3], fill=ink)
+        flag(sx, sy, red)
+        if not loop:
+            flag(fx, fy, red, chequer=True)
+    elif style_m == "chequered":
+        d.ellipse([sx - r, sy - r, sx + r, sy + r], fill=halo, outline=red, width=page.u(0.0042))
+        # Chequered finish banner laid across the line.
+        n, cw = 6, r * 0.55
+        x0, y0 = fx - n * cw / 2, fy - cw
+        d.rectangle([x0 - 2, y0 - 2, x0 + n * cw + 2, y0 + 2 * cw + 2], fill=halo)
+        for i in range(n):
+            for j in range(2):
+                d.rectangle([x0 + i * cw, y0 + j * cw, x0 + (i + 1) * cw, y0 + (j + 1) * cw],
+                            fill=ink if (i + j) % 2 == 0 else halo)
+    else:
+        if not loop:
+            d.ellipse([fx - r * 0.85, fy - r * 0.85, fx + r * 0.85, fy + r * 0.85], fill=red,
+                      outline=halo, width=page.u(0.0025))
+        d.ellipse([sx - r, sy - r, sx + r, sy + r], fill=halo, outline=red, width=page.u(0.0042))
 
     lf = font("Inter-SemiBold.otf", page.u(0.0135))
-    sw = page.u(0.0028)
 
     def label(x, y, txt, above=True):
         dy = -r * 1.9 if above else r * 2.6
+        if style_m == "flag" and above:
+            dy -= r * 2.6
         d.text((x, y + dy), txt, font=lf, fill=ink, anchor="ms", stroke_width=sw, stroke_fill=halo)
 
     if not marks.get("labels", True):
         return
-    label(sx, sy, f"{ele[0]:,.0f} m", above=False)
-    tx, ty = at("px_summit")
+    label(sx, sy, height(ele[0]), above=False)
+    tx, ty = at(marks["px_summit"])
     i = marks.get("summit_index", int(np.argmax(ele)))
     if np.hypot(tx - sx, ty - sy) > r * 6:
         d.polygon([(tx, ty - r * 0.9), (tx - r * 0.55, ty + r * 0.1), (tx + r * 0.55, ty + r * 0.1)],
                   fill=ink)
-        label(tx, ty - r * 0.6, f"{ele[i]:,.0f} m")
+        label(tx, ty - r * 0.6, height(ele[i]))
     if not loop and np.hypot(fx - tx, fy - ty) > r * 6:
-        label(fx, fy, f"{ele[-1]:,.0f} m")
+        label(fx, fy, height(ele[-1]), above=style_m != "flag")
 
 
 def bloom(art: Image.Image, route_hex: str, strength: float) -> Image.Image:

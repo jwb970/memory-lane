@@ -34,6 +34,7 @@ class Shot:
     route_width: float = 0.005    # route tube radius as a fraction of frame width (approx)
     route_colour: str = "solid"    # solid | gradient (by steepness) | legs (swim / road / off-road)
     wall: float = 0.5              # height of the see-through wall rising off the route, 0 (none) to 1
+    line: str = "tube"             # tube | textured (painted centre stripe) | flat (drawn on the map)
 
 
 def climb_bearing(x, y, z) -> float:
@@ -57,7 +58,9 @@ def gradient(dist: np.ndarray, ele: np.ndarray, window_m: float = 150.0) -> np.n
 def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndarray,
                      route_ele: np.ndarray, style: Style, out_png: Path,
                      size_px: tuple[int, int], *, shot: Shot = Shot(), samples: int = 64,
-                     threads: int = 0, features=None, legs: np.ndarray | None = None) -> dict:
+                     threads: int = 0, features=None, legs: np.ndarray | None = None,
+                     points: list[tuple[float, float]] | None = None) -> dict:
+    """points: extra map positions (local metres) to project into the picture for labels."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
 
@@ -145,14 +148,23 @@ def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndar
         colours = pal[legs]
     else:
         colours = np.repeat(np.array(_lin(hex_rgb(style.route)))[None, :], n_new, 0)
-    tube = _link("route", _tube_mesh(pts, radius, colours))
-    tube.data.materials.append(_vertex_colour_material(style))
-    if shot.wall > 0:
-        wall_h = view_w * (0.006 + 0.03 * shot.wall)
-        wall = _link("route_wall", _wall_mesh(pts, wall_h, colours))
-        wall.data.materials.append(_wall_material())
-    halo = _link("route_halo", _tube_mesh(pts, radius * 1.12, None))
-    halo.data.materials.append(_halo_material(style))
+    if shot.line == "flat":
+        # Classic map line: painted onto the ground texture, with a dark edge.
+        tex = _paint_line(tex, terrain, route_xy, colours_srgb(colours), width_m=2.2 * radius / s,
+                          edge=style.outline or _darken(style.route, 0.45))
+    else:
+        tube = _link("route", _tube_mesh(pts, radius, colours))
+        tube.data.materials.append(_vertex_colour_material(style))
+        if shot.wall > 0:
+            wall_h = view_w * (0.006 + 0.03 * shot.wall)
+            wall = _link("route_wall", _wall_mesh(pts, wall_h, colours))
+            wall.data.materials.append(_wall_material())
+        halo = _link("route_halo", _tube_mesh(pts, radius * 1.12, None))
+        halo.data.materials.append(_halo_material(style))
+        if shot.line == "textured":
+            stripe_pts = pts + np.array([0, 0, radius * 0.78])
+            stripe = _link("route_stripe", _tube_mesh(stripe_pts, radius * 0.3, None, with_s=True))
+            stripe.data.materials.append(_stripe_material(dash=radius * 5))
 
     # Terrain fades to transparent with distance, so its far edge melts into the paper.
     near = dist_cam * 0.95
@@ -177,9 +189,25 @@ def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndar
     top_old = int(np.argmax(route_ele))
     top = along(top_old)
     loop = bool(np.hypot(rx[0] - rx[-1], ry[0] - ry[-1]) < 150)
+
+    # Extra label points: pixel position, and whether a hill hides them.
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    projected = []
+    for (qx, qy) in points or []:
+        qz = float(terrain.height_at(np.array([qx]), np.array([qy]))[0])
+        wp = Vector(np.array(to_scene(qx, qy, qz), dtype=float)) + Vector((0, 0, radius * 2))
+        cv = world_to_camera_view(scene, cam, wp)
+        inside = 0.02 < cv.x < 0.98 and 0.03 < cv.y < 0.97 and cv.z > 0
+        ray = wp - cam.location
+        hit, loc, *_ = scene.ray_cast(depsgraph, cam.location, ray.normalized(), distance=ray.length)
+        hidden = bool(hit and (loc - cam.location).length < ray.length - radius * 4)
+        # Far away = faded out by the distance fog: don't label what can't be seen.
+        far_away = ray.length > dist_cam * 1.7
+        projected.append([float(cv.x * r.resolution_x), float((1 - cv.y) * r.resolution_y),
+                          bool(inside and not hidden and not far_away)])
     return {"loop": loop, "exaggeration": exag, "azimuth": round(az, 1), "render_px": [r.resolution_x, r.resolution_y],
             "px_start": pix(0), "px_finish": pix(len(pts) - 1), "px_summit": pix(top),
-            "summit_index": top_old}
+            "summit_index": top_old, "points_px": projected}
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +256,8 @@ def _chaikin(pts: np.ndarray, rounds: int) -> np.ndarray:
     return pts
 
 
-def _tube_mesh(pts: np.ndarray, radius: float, colours: np.ndarray | None, sides: int = 16):
+def _tube_mesh(pts: np.ndarray, radius: float, colours: np.ndarray | None, sides: int = 16,
+               with_s: bool = False):
     """A round tube along pts (parallel-transport frames), with optional per-point colour."""
     n = len(pts)
     tang = np.gradient(pts, axis=0)
@@ -259,6 +288,11 @@ def _tube_mesh(pts: np.ndarray, radius: float, colours: np.ndarray | None, sides
     me = _mesh_from_arrays("tube", verts, quads, extra_faces=caps)
     del c0, c1
     me.shade_smooth()
+    if with_s:
+        seg = np.r_[0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+        sv = np.concatenate([np.repeat(seg, sides), seg[[0, -1]]]).astype(np.float32)
+        a = me.attributes.new("s", "FLOAT", "POINT")
+        a.data.foreach_set("value", sv)
     if colours is not None:
         col = np.concatenate([np.repeat(colours, sides, 0), colours[[0, -1]]])
         attr = me.color_attributes.new("grade", "FLOAT_COLOR", "POINT")
@@ -343,6 +377,71 @@ def _vertex_colour_material(style: Style):
     p.inputs["Roughness"].default_value = 0.28
     p.inputs["Coat Weight"].default_value = 0.6
     p.inputs["Coat Roughness"].default_value = 0.12
+    return mat
+
+
+def colours_srgb(lin: np.ndarray) -> np.ndarray:
+    return np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(np.clip(lin, 0, None), 1 / 2.4) - 0.055)
+
+
+def _paint_line(rgb, terrain, route_xy, colours, width_m, edge):
+    """Draw the route on the ground texture (row 0 = south), coloured per point, with an edge."""
+    from PIL import Image, ImageDraw
+    from .osm import Raster
+    h, w, _ = rgb.shape
+    ras = Raster(terrain, w)
+    ras.h = h
+    # colours has one row per smoothed tube point; map back to route points.
+    idx = np.linspace(0, len(colours) - 1, len(route_xy)).round().astype(int)
+    cols = colours[idx]
+    pts = ras.px(route_xy)
+    wpx = ras.width(width_m, 2)
+    img = Image.fromarray((np.clip(rgb[::-1], 0, 1) * 255).astype(np.uint8))
+    d = ImageDraw.Draw(img)
+    e = tuple(round(c * 255) for c in hex_rgb(edge))
+    d.line(pts, fill=e, width=round(wpx * 1.45), joint="curve")
+    # Runs of the same colour as one polyline, so joints stay round.
+    key = [tuple(np.round(c, 3)) for c in cols]
+    start = 0
+    for i in range(1, len(pts) + 1):
+        if i == len(pts) or key[i] != key[start]:
+            seg = pts[max(0, start - 1):i]
+            if len(seg) >= 2:
+                c = tuple(int(round(v * 255)) for v in cols[start])
+                d.line(seg, fill=c, width=wpx, joint="curve")
+            start = i
+    return (np.asarray(img, dtype=np.float32) / 255)[::-1].copy()
+
+
+def _stripe_material(dash: float):
+    """White painted dashes along the line (like a road's centre line)."""
+    mat = bpy.data.materials.new("stripe")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    at = nt.nodes.new("ShaderNodeAttribute")
+    at.attribute_name = "s"
+    div = nt.nodes.new("ShaderNodeMath")
+    div.operation = "DIVIDE"
+    div.inputs[1].default_value = dash
+    fr = nt.nodes.new("ShaderNodeMath")
+    fr.operation = "FRACT"
+    gt = nt.nodes.new("ShaderNodeMath")
+    gt.operation = "GREATER_THAN"
+    gt.inputs[1].default_value = 0.45
+    nt.links.new(at.outputs["Fac"], div.inputs[0])
+    nt.links.new(div.outputs[0], fr.inputs[0])
+    nt.links.new(fr.outputs[0], gt.inputs[0])
+    pb = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    pb.inputs["Base Color"].default_value = (0.95, 0.93, 0.88, 1)
+    pb.inputs["Roughness"].default_value = 0.6
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(gt.outputs[0], mix.inputs["Fac"])
+    nt.links.new(pb.outputs[0], mix.inputs[1])
+    nt.links.new(tr.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
     return mat
 
 

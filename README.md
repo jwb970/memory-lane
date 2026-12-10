@@ -31,24 +31,35 @@ the Testing panel or with `cd render && pytest`.
 
 ## Options
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--mode` | `landscape` | `landscape`: full-bleed terrain, low camera looking up the climb. `block`: the terrain diorama from v1 |
-| `--style` | `sage` | `sage` (cream valleys, grey-green slopes), `neon` (dark, glowing orange line), `cartographer` (classic serif, brown contours), `paper`, `midnight`, `alpine` |
-| `--gradient-colour` | off | Colour the route by steepness: pale on the flat, deep red on the steep |
-| `--no-labels` | off | Hide the altitude labels (start, summit, finish) |
-| `--route-colour` | `solid` | `solid`, `gradient` (by steepness) or `legs`: water / road / trail parts in their own colours, with a legend (for triathlons) |
-| `--no-map` | off | Skip OpenStreetMap rivers, lakes and roads |
+Every look option lives in one **design file** (JSON), meant to map one-to-one onto the
+website designer's saved settings. See `samples/designs/` (`recommended.json` is the
+default product look). Flags override the file:
 
-Map details come from OpenStreetMap. By default the engine downloads the Geofabrik
-extract for the route's region once (e.g. England ~1.5 GB) into `~/.cache/memorylane/osm`
-and reads it with `osmium`. Set `MEMORYLANE_OSM_SOURCE=overpass` to use the Overpass API
-instead (fine for a few routes, rate-limited for volume).
-| `--title`, `--subtitle`, `--footer` | from the GPX | Text on the print. Subtitle defaults to the date, footer to start coordinates |
-| `--azimuth` | auto | Camera bearing in degrees. Landscape mode stands at the low end of the route looking up the climb |
-| `--elevation` | auto | Camera angle above the horizon. Auto: 62° for flat routes, 45° rolling, 30° mountains |
-| `--exaggeration` | auto | Vertical stretch. Auto: 4x flat, 2.2x rolling, 1.35x mountains |
-| `--samples` | `64` | Render quality vs time |
+    python -m memorylane render ../samples/alpe-d-huez.gpx --design ../samples/designs/recommended.json --line textured
+
+| Option (JSON / flag) | Default | Meaning |
+|---|---|---|
+| `style` / `--style` | `sage` | `sage`, `neon`, `cartographer`, `paper`, `midnight`, `alpine` |
+| `mode` / `--mode` | `landscape` | `landscape` (full bleed, camera up the climb) or `block` (v1 diorama) |
+| `line` / `--line` | `tube` | `tube` (glossy 3D), `textured` (tube with a painted centre stripe), `flat` (drawn on the map) |
+| `route_colour` / `--route-colour` | `solid` | `solid`, `gradient` (steepness) or `legs` (swim / road / trail colours + legend) |
+| `wall` / `--wall` | `0.5` | See-through wall rising off the line, 0 to 1 |
+| `markers` / `--markers` | `ring` | Start/finish: `ring` (ring + dot), `flag`, `chequered` |
+| `altitude_labels` / `--no-labels` | on | Heights at start, summit, finish |
+| `places` / `--places`, `--no-places` | on | Up to 4 towns and 4 peaks (with heights) from OpenStreetMap, hidden when behind a hill |
+| `distance_markers` / `--distance-markers` | `off` | `km` or `mi` discs; interval picked so there are at most 10 |
+| `transitions` / `--transitions` | on | T1/T2 badges, only when `legs` is on and the route starts with a swim |
+| `profile` / `--profile`, `--no-profile` | on | Elevation chart at the bottom |
+| `units` / `--units` | `metric` | `imperial` gives miles and feet |
+| `athlete`, `finish_time`, `date` | none | Personal line under the title; finish time also replaces the GPX time |
+| `title`, `subtitle`, `footer` | from GPX | Subtitle defaults to the date, footer to start coordinates |
+| `azimuth`, `elevation`, `exaggeration` | auto | Camera bearing, angle, vertical stretch |
+| `map_details` / `--no-map` | on | Rivers, lakes, roads from OpenStreetMap |
+
+Other flags: `--recommended`, `--name` (output stem), `--preview SCALE`, `--samples`, `--sizes`, `--out`.
+
+Map data comes from OpenFreeMap vector tiles by default (`MEMORYLANE_OSM_SOURCE=geofabrik`
+or `overpass` to switch).
 
 ## How it works
 

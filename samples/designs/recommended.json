@@ -1,0 +1,10 @@
+{
+  "style": "sage",
+  "line": "tube",
+  "markers": "ring",
+  "altitude_labels": true,
+  "places": true,
+  "distance_markers": "off",
+  "profile": true,
+  "wall": 0.5
+}

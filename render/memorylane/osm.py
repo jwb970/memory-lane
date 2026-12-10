@@ -45,6 +45,8 @@ class Features:
     lakes: list[np.ndarray] = field(default_factory=list)                  # closed xy rings
     roads: list[tuple[np.ndarray, float]] = field(default_factory=list)
     trails: list[tuple[np.ndarray, float]] = field(default_factory=list)
+    # (x, y, name, kind, elevation or None, rank or None); kind: city/town/village/hamlet/peak ...
+    places: list[tuple] = field(default_factory=list)
 
 
 def _overpass(q: str) -> dict:
@@ -192,7 +194,7 @@ def query_openfreemap(south, west, north, east, max_tiles: int = 120) -> dict:
     import mapbox_vector_tile
 
     bbox = (round(south, 4), round(west, 4), round(north, 4), round(east, 4))
-    key = hashlib.sha1(repr(("ofm", bbox)).encode()).hexdigest()[:16]
+    key = hashlib.sha1(repr(("ofm2", bbox)).encode()).hexdigest()[:16]
     out_path = CACHE / f"{key}.json"
     if out_path.exists():
         return json.loads(out_path.read_text())
@@ -258,6 +260,24 @@ def query_openfreemap(south, west, north, east, max_tiles: int = 120) -> dict:
                 return [p[0] for p in c]
             return []
 
+        for lname in ("place", "mountain_peak"):
+            layer = layers.get(lname)
+            if not layer:
+                continue
+            ext = layer.get("extent", 4096)
+            for feat in layer["features"]:
+                pr = feat.get("properties", {})
+                g = feat["geometry"]
+                if g["type"] != "Point" or not (pr.get("name:en") or pr.get("name")):
+                    continue
+                tags = {"name": pr.get("name:latin") or pr.get("name"), "rank": pr.get("rank")}
+                if lname == "place":
+                    tags["place"] = pr.get("class")
+                else:
+                    tags["natural"] = "peak"
+                    tags["ele"] = pr.get("ele")
+                pt = ll(g["coordinates"], ext)
+                elements.append({"type": "node", "tags": tags, "lat": pt["lat"], "lon": pt["lon"]})
         for lname, tagger in (
             ("water", lambda p: {"natural": "water"}),
             ("waterway", lambda p: {"waterway": p.get("class")} if p.get("class") in RIVERS else None),
@@ -322,6 +342,12 @@ def parse(data: dict, frame: LocalFrame) -> Features:
                 out.roads.append((line, ROADS[tags["highway"]]))
             elif tags.get("highway") in TRAILS:
                 out.trails.append((line, TRAILS[tags["highway"]]))
+        elif el["type"] == "node" and "lat" in el:
+            x, y = frame.to_xy(np.array([el["lat"]]), np.array([el["lon"]]))
+            kind = "peak" if tags.get("natural") == "peak" else tags.get("place")
+            if kind:
+                out.places.append((float(x[0]), float(y[0]), tags.get("name"), kind,
+                                   tags.get("ele"), tags.get("rank")))
         elif el["type"] == "relation":
             # Multipolygon lakes: join the outer ways end to end into rings.
             outers = [xy(m["geometry"]) for m in el.get("members", [])
