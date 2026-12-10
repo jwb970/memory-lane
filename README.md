@@ -37,6 +37,13 @@ the Testing panel or with `cd render && pytest`.
 | `--style` | `sage` | `sage` (cream valleys, grey-green slopes), `paper`, `midnight`, `alpine` |
 | `--gradient-colour` | off | Colour the route by steepness: pale on the flat, deep red on the steep |
 | `--no-labels` | off | Hide the altitude labels (start, summit, finish) |
+| `--route-colour` | `solid` | `solid`, `gradient` (by steepness) or `legs`: water / road / trail parts in their own colours, with a legend (for triathlons) |
+| `--no-map` | off | Skip OpenStreetMap rivers, lakes and roads |
+
+Map details come from OpenStreetMap. By default the engine downloads the Geofabrik
+extract for the route's region once (e.g. England ~1.5 GB) into `~/.cache/memorylane/osm`
+and reads it with `osmium`. Set `MEMORYLANE_OSM_SOURCE=overpass` to use the Overpass API
+instead (fine for a few routes, rate-limited for volume).
 | `--title`, `--subtitle`, `--footer` | from the GPX | Text on the print. Subtitle defaults to the date, footer to start coordinates |
 | `--azimuth` | auto | Camera bearing in degrees. Landscape mode stands at the low end of the route looking up the climb |
 | `--elevation` | `38` | Camera angle above the horizon |
