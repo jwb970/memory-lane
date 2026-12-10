@@ -179,6 +179,108 @@ def query_geofabrik(south, west, north, east, trails: bool = True) -> dict:
     return data
 
 
+OPENFREEMAP = "https://tiles.openfreemap.org/planet"
+# OpenMapTiles road classes -> the OSM highway values used elsewhere in this module.
+OMT_ROADS = {"motorway": "motorway", "trunk": "trunk", "primary": "primary", "secondary": "secondary",
+             "tertiary": "tertiary", "minor": "unclassified", "service": "service",
+             "track": "track", "path": "path"}
+
+
+def query_openfreemap(south, west, north, east, max_tiles: int = 120) -> dict:
+    """Same output shape as Overpass, decoded from OpenFreeMap vector tiles (OpenMapTiles schema)."""
+    import math
+    import mapbox_vector_tile
+
+    bbox = (round(south, 4), round(west, 4), round(north, 4), round(east, 4))
+    key = hashlib.sha1(repr(("ofm", bbox)).encode()).hexdigest()[:16]
+    out_path = CACHE / f"{key}.json"
+    if out_path.exists():
+        return json.loads(out_path.read_text())
+
+    def tile_xy(lat, lon, z):
+        n = 2 ** z
+        x = (lon + 180) / 360 * n
+        y = (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n
+        return x, y
+
+    z = 14
+    while True:
+        x0, y0 = tile_xy(north, west, z)
+        x1, y1 = tile_xy(south, east, z)
+        tiles = [(x, y) for x in range(int(x0), int(x1) + 1) for y in range(int(y0), int(y1) + 1)]
+        if len(tiles) <= max_tiles or z <= 10:
+            break
+        z -= 1
+    meta = requests.get(OPENFREEMAP, timeout=60).json()
+    url_t = meta["tiles"][0]
+    tile_dir = CACHE / "ofm-tiles" / url_t.split("/")[-4]
+    tile_dir.mkdir(parents=True, exist_ok=True)
+    elements = []
+    n = 2 ** z
+    for tx, ty in tiles:
+        tp = tile_dir / f"{z}-{tx}-{ty}.pbf"
+        if not tp.exists():
+            for attempt in range(4):
+                try:
+                    r = requests.get(url_t.format(z=z, x=tx, y=ty), timeout=60)
+                    if r.status_code == 200:
+                        tp.write_bytes(r.content)
+                        break
+                    if r.status_code == 204 or r.status_code == 404:
+                        tp.write_bytes(b"")
+                        break
+                except requests.RequestException:
+                    pass
+                time.sleep(2 + 2 * attempt)
+            else:
+                raise RuntimeError(f"OpenFreeMap tile {z}/{tx}/{ty} failed")
+        raw = tp.read_bytes()
+        if not raw:
+            continue
+        layers = mapbox_vector_tile.decode(raw, default_options={"y_coord_down": True})
+
+        def ll(pt, extent):
+            gx = (tx + pt[0] / extent) / n
+            gy = (ty + pt[1] / extent) / n
+            lon = gx * 360 - 180
+            lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * gy))))
+            return {"lat": lat, "lon": lon}
+
+        def lines(geom):
+            t, c = geom["type"], geom["coordinates"]
+            if t == "LineString":
+                return [c]
+            if t == "MultiLineString":
+                return c
+            if t == "Polygon":
+                return [c[0]]
+            if t == "MultiPolygon":
+                return [p[0] for p in c]
+            return []
+
+        for lname, tagger in (
+            ("water", lambda p: {"natural": "water"}),
+            ("waterway", lambda p: {"waterway": p.get("class")} if p.get("class") in RIVERS else None),
+            ("transportation", lambda p: {"highway": OMT_ROADS[p["class"]]} if p.get("class") in OMT_ROADS else None),
+        ):
+            layer = layers.get(lname)
+            if not layer:
+                continue
+            ext = layer.get("extent", 4096)
+            for feat in layer["features"]:
+                tags = tagger(feat.get("properties", {}))
+                if not tags:
+                    continue
+                for line in lines(feat["geometry"]):
+                    if len(line) >= 2:
+                        elements.append({"type": "way", "tags": tags,
+                                         "geometry": [ll(pt, ext) for pt in line]})
+    data = {"elements": elements, "zoom": z}
+    CACHE.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(data))
+    return data
+
+
 def features_for(terrain: Terrain, route_xy: np.ndarray | None = None, pad: float = 0.45) -> Features:
     """Map features for the area that shows on the print: the route's box plus some
     padding (the far terrain fades out anyway), clipped to the terrain grid."""
@@ -193,8 +295,8 @@ def features_for(terrain: Terrain, route_xy: np.ndarray | None = None, pad: floa
         x0, x1, y0, y1 = terrain.x[0], terrain.x[-1], terrain.y[0], terrain.y[-1]
     lat_a, lon_a = f.to_latlon(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]))
     box = (min(lat_a), min(lon_a), max(lat_a), max(lon_a))
-    source = os.environ.get("MEMORYLANE_OSM_SOURCE", "geofabrik")
-    data = query_geofabrik(*box) if source == "geofabrik" else query(*box)
+    source = os.environ.get("MEMORYLANE_OSM_SOURCE", "openfreemap")
+    data = {"openfreemap": query_openfreemap, "geofabrik": query_geofabrik}.get(source, query)(*box)
     return parse(data, f)
 
 

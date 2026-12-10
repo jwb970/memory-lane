@@ -13,6 +13,7 @@ dependencies = [
     "pillow>=11",
     "requests>=2.31",
     "osmium>=4.0",
+    "mapbox-vector-tile>=2.0",
 ]
 
 [project.optional-dependencies]
