@@ -45,7 +45,7 @@ def build_texture(z: np.ndarray, style: Style, width_px: int, cell_m: float | No
         rgb = rgb * (1 - steep[..., None] * 0.55) + st * steep[..., None] * 0.55
 
     # Contours: distance (in pixels) from each pixel to the nearest contour level.
-    interval = contour_interval(hi - lo)
+    interval = style.contour_every_m or contour_interval(hi - lo)
     gy, gx = np.gradient(zz)
     g = np.hypot(gx, gy) + 1e-6
     line_px = max(0.6, zz.shape[1] / 3200)

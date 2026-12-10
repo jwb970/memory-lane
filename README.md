@@ -34,7 +34,7 @@ the Testing panel or with `cd render && pytest`.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--mode` | `landscape` | `landscape`: full-bleed terrain, low camera looking up the climb. `block`: the terrain diorama from v1 |
-| `--style` | `sage` | `sage` (cream valleys, grey-green slopes), `paper`, `midnight`, `alpine` |
+| `--style` | `sage` | `sage` (cream valleys, grey-green slopes), `neon` (dark, glowing orange line), `cartographer` (classic serif, brown contours), `paper`, `midnight`, `alpine` |
 | `--gradient-colour` | off | Colour the route by steepness: pale on the flat, deep red on the steep |
 | `--no-labels` | off | Hide the altitude labels (start, summit, finish) |
 | `--route-colour` | `solid` | `solid`, `gradient` (by steepness) or `legs`: water / road / trail parts in their own colours, with a legend (for triathlons) |
@@ -46,8 +46,8 @@ and reads it with `osmium`. Set `MEMORYLANE_OSM_SOURCE=overpass` to use the Over
 instead (fine for a few routes, rate-limited for volume).
 | `--title`, `--subtitle`, `--footer` | from the GPX | Text on the print. Subtitle defaults to the date, footer to start coordinates |
 | `--azimuth` | auto | Camera bearing in degrees. Landscape mode stands at the low end of the route looking up the climb |
-| `--elevation` | `38` | Camera angle above the horizon |
-| `--exaggeration` | auto | Vertical stretch. Auto lifts gentle ground more than big mountains |
+| `--elevation` | auto | Camera angle above the horizon. Auto: 62° for flat routes, 45° rolling, 30° mountains |
+| `--exaggeration` | auto | Vertical stretch. Auto: 4x flat, 2.2x rolling, 1.35x mountains |
 | `--samples` | `64` | Render quality vs time |
 
 ## How it works

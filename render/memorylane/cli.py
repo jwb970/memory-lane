@@ -73,7 +73,11 @@ def render_cmd(a: argparse.Namespace) -> None:
     x = track.smooth(np.asarray(x), dist, window_m=max(20.0, 4 * step))
     y = track.smooth(np.asarray(y), dist, window_m=max(20.0, 4 * step))
     ele = dem.sample(lat, lon, order=1)
-    ele = track.smooth(ele, dist, window_m=60)
+    # The DEM is a surface model: bridges, buildings and trees show up as spikes.
+    # A running median removes them before the usual smoothing.
+    from scipy.ndimage import median_filter
+    ele = median_filter(ele, size=max(3, int(200 / step) | 1), mode="nearest")
+    ele = track.smooth(ele, dist, window_m=80)
     stats = track.compute_stats(trk, np.interp(trk.dist, dist, ele))
 
     W, H = layout.A_SIZES_PX["A1"]
@@ -91,10 +95,12 @@ def render_cmd(a: argparse.Namespace) -> None:
         from . import landscape  # imports bpy; keep it out of the light commands
         shot = landscape.Shot(azimuth=a.azimuth, wall=a.wall,
                               route_colour="gradient" if a.gradient_colour else a.route_colour)
-        if a.elevation is not None:
-            shot.elevation = a.elevation
-        if a.exaggeration is not None:
-            shot.exaggeration = a.exaggeration
+        # Flat routes look best from higher up with the ground lifted more;
+        # mountain routes from low down, nearly true to scale.
+        climb_m = float(np.percentile(ele, 98) - np.percentile(ele, 2))
+        auto_el, auto_ex = (62.0, 4.0) if climb_m < 120 else (45.0, 2.2) if climb_m < 450 else (30.0, 1.35)
+        shot.elevation = a.elevation if a.elevation is not None else auto_el
+        shot.exaggeration = a.exaggeration if a.exaggeration is not None else auto_ex
         features = legs = None
         if not a.no_map:
             from . import osm

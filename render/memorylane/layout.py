@@ -116,6 +116,8 @@ def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: 
     art = art_rgba.convert("RGBA")
     if not (marks and marks.get("full_bleed")):
         art = feather(art)
+    if style.glow:
+        art = bloom(art, style.route, style.glow)
     k = aw / art.width
     if art.width != aw:
         art = art.resize((aw, round(art.height * k)), Image.LANCZOS)
@@ -133,14 +135,14 @@ def compose(art_rgba: Image.Image, page: Page, style: Style, text: Text, stats: 
     # Title and subtitle.
     title = text.title.upper()
     tsize = page.u(0.068)
-    tf = font("InterDisplay-SemiBold.otf", tsize)
+    tf = font(style.title_font, tsize)
     while tf.getlength(title) * 1.15 > page.W - 2 * m and tsize > page.u(0.03):
         tsize = round(tsize * 0.94)
-        tf = font("InterDisplay-SemiBold.otf", tsize)
+        tf = font(style.title_font, tsize)
     tracked(d, (cx, y), title, tf, ink, tracking=0.12, anchor="c")
     y += page.u(0.040)
     if text.subtitle:
-        sf = font("Inter-Light.otf", page.u(0.0185))
+        sf = font(style.subtitle_font, page.u(0.0185))
         tracked(d, (cx, y), text.subtitle.upper(), sf, muted, tracking=0.28, anchor="c")
     y += page.u(0.040)
 
@@ -243,6 +245,26 @@ def _marks(img, page, style, marks, ox, oy, k, ele):
         label(tx, ty - r * 0.6, f"{ele[i]:,.0f} m")
     if not loop and np.hypot(fx - tx, fy - ty) > r * 6:
         label(fx, fy, f"{ele[-1]:,.0f} m")
+
+
+def bloom(art: Image.Image, route_hex: str, strength: float) -> Image.Image:
+    """Neon glow: blur the pixels that are the route's colour and add them back (screen blend)."""
+    from PIL import ImageFilter
+    a = np.asarray(art).astype(np.float32) / 255
+    rgb = a[..., :3]
+    target = np.array(hex_rgb(route_hex))
+    dist = np.linalg.norm(rgb - target, axis=-1)
+    sat = rgb.max(-1) - rgb.min(-1)
+    mask = np.clip(1 - dist / 0.45, 0, 1) * np.clip(sat / 0.4, 0, 1)
+    src = Image.fromarray((rgb * mask[..., None] * 255).astype(np.uint8))
+    w = art.width
+    glow = np.zeros_like(rgb)
+    for r, k in ((w * 0.004, 0.9), (w * 0.012, 0.7), (w * 0.03, 0.45)):
+        glow += np.asarray(src.filter(ImageFilter.GaussianBlur(r))).astype(np.float32) / 255 * k
+    glow *= strength
+    out = 1 - (1 - rgb) * (1 - np.clip(glow, 0, 1))
+    res = np.concatenate([out, a[..., 3:]], -1)
+    return Image.fromarray((np.clip(res, 0, 1) * 255).astype(np.uint8), "RGBA")
 
 
 def feather(art: Image.Image, frac: float = 0.03) -> Image.Image:

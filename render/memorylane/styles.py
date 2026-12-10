@@ -35,6 +35,10 @@ class Style:
     leg_swim: str = "#1F7FC4"      # route colours in --route-colour legs mode
     leg_road: str = "#C92E10"
     leg_offroad: str = "#E39B2D"
+    title_font: str = "InterDisplay-SemiBold.otf"
+    subtitle_font: str = "Inter-Light.otf"
+    glow: float = 0.0              # 2D bloom around the route (neon looks), 0 = off
+    contour_every_m: float | None = None  # fixed contour interval; None = automatic
     sun_strength: float = 3.2
     sun_elevation: float = 32.0   # degrees above horizon
     world_strength: float = 0.55
@@ -42,6 +46,65 @@ class Style:
 
 
 STYLES: dict[str, Style] = {
+    "neon": Style(
+        name="neon",
+        background="#0B0F14",
+        text="#F2EEE6",
+        muted="#7D8794",
+        terrain=((0.0, "#141B23"), (0.3, "#1B2530"), (0.65, "#2A3644"), (1.0, "#4A5868")),
+        contour="#5E7085",
+        contour_alpha=0.22,
+        sides="#0F151C",
+        route="#FF6A1A",
+        route_glow=2.2,
+        start="#FF6A1A",
+        finish="#FF6A1A",
+        profile_fill="#FF6A1A",
+        water="#0D1620",
+        route_flat="#FFB070",
+        halo="#0B0F14",
+        slope_tint="#0E1319",
+        road="#3A4757",
+        road_alpha=0.55,
+        trail_alpha=0.3,
+        leg_swim="#33C3FF",
+        leg_road="#FF6A1A",
+        leg_offroad="#FFD23F",
+        glow=0.7,
+        sun_strength=2.2,
+        sun_elevation=24.0,
+        world_strength=0.25,
+    ),
+    "cartographer": Style(
+        name="cartographer",
+        background="#F3EBDA",
+        text="#2E2418",
+        muted="#7E6E58",
+        terrain=((0.0, "#EFE6D0"), (0.25, "#E6D9B8"), (0.55, "#D8C49C"),
+                 (0.8, "#C8AE86"), (1.0, "#F2ECE0")),
+        contour="#8A5A32",
+        contour_alpha=0.42,
+        sides="#CDBB98",
+        route="#B3121F",
+        route_glow=0.05,
+        start="#2E2418",
+        finish="#B3121F",
+        profile_fill="#8A5A32",
+        water="#9EC3D2",
+        route_flat="#D9775F",
+        halo="#FBF6EA",
+        slope_tint="#9B7B57",
+        road="#6B5A45",
+        road_alpha=0.45,
+        trail_alpha=0.35,
+        leg_swim="#1F6F9F",
+        leg_road="#B3121F",
+        leg_offroad="#4F6B2A",
+        title_font="Caladea-Bold.ttf",
+        subtitle_font="Caladea-Regular.ttf",
+        sun_strength=3.2,
+        sun_elevation=35.0,
+    ),
     "sage": Style(
         name="sage",
         background="#F5F1E8",
