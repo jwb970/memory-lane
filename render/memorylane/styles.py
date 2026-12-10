@@ -30,8 +30,8 @@ class Style:
     halo: str = "#FFFFFF"         # outline behind the route
     slope_tint: str | None = None  # colour steep slopes lean towards
     road: str = "#FFFFFF"          # OSM roads drawn on the terrain
-    road_alpha: float = 0.55
-    trail_alpha: float = 0.30
+    road_alpha: float = 0.42
+    trail_alpha: float = 0.20
     leg_swim: str = "#1F7FC4"      # route colours in --route-colour legs mode
     leg_road: str = "#C92E10"
     leg_offroad: str = "#E39B2D"

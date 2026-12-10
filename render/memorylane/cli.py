@@ -42,6 +42,8 @@ def main(argv: list[str] | None = None) -> None:
     r.add_argument("--gradient-colour", action="store_true", help="same as --route-colour gradient")
     r.add_argument("--no-map", action="store_true", help="skip OpenStreetMap rivers, lakes and roads")
     r.add_argument("--no-labels", action="store_true", help="hide the altitude labels")
+    r.add_argument("--wall", type=float, default=0.5,
+                   help="height of the see-through wall rising off the route, 0 (none) to 1")
     a = ap.parse_args(argv)
     if a.cmd == "render":
         render_cmd(a)
@@ -87,7 +89,7 @@ def render_cmd(a: argparse.Namespace) -> None:
     credits = ["Elevation © DLR, Airbus (Copernicus DEM)"]
     if a.mode == "landscape":
         from . import landscape  # imports bpy; keep it out of the light commands
-        shot = landscape.Shot(azimuth=a.azimuth,
+        shot = landscape.Shot(azimuth=a.azimuth, wall=a.wall,
                               route_colour="gradient" if a.gradient_colour else a.route_colour)
         if a.elevation is not None:
             shot.elevation = a.elevation

@@ -33,6 +33,7 @@ class Shot:
     margin: float = 0.10           # route keeps this far from the frame edge
     route_width: float = 0.0042    # route tube radius as a fraction of frame width (approx)
     route_colour: str = "solid"    # solid | gradient (by steepness) | legs (swim / road / off-road)
+    wall: float = 0.5              # height of the see-through wall rising off the route, 0 (none) to 1
 
 
 def climb_bearing(x, y, z) -> float:
@@ -128,6 +129,10 @@ def render_landscape(terrain: Terrain, route_xy: np.ndarray, route_dist: np.ndar
         colours = np.repeat(np.array(_lin(hex_rgb(style.route)))[None, :], len(pts), 0)
     tube = _link("route", _tube_mesh(pts, radius, colours))
     tube.data.materials.append(_vertex_colour_material(style))
+    if shot.wall > 0:
+        wall_h = view_w * (0.006 + 0.03 * shot.wall)
+        wall = _link("route_wall", _wall_mesh(pts, wall_h, colours))
+        wall.data.materials.append(_wall_material())
     halo = _link("route_halo", _tube_mesh(pts - np.array([0, 0, radius * 0.2]), radius * 1.35, None))
     halo.data.materials.append(_halo_material(style))
 
@@ -227,6 +232,55 @@ def _tube_mesh(pts: np.ndarray, radius: float, colours: np.ndarray | None, sides
         rgba = np.concatenate([col, np.ones((len(col), 1))], 1).astype(np.float32)
         attr.data.foreach_set("color", rgba.ravel())
     return me
+
+
+def _wall_mesh(pts: np.ndarray, height: float, colours: np.ndarray):
+    """A vertical sheet standing on the route; attribute `t` runs 0 at the ground to 1 at the top."""
+    n = len(pts)
+    top = pts + np.array([0, 0, height])
+    verts = np.concatenate([pts, top]).astype(np.float32)
+    i = np.arange(n - 1)
+    quads = np.stack([i, i + 1, i + 1 + n, i + n], 1)
+    me = _mesh_from_arrays("wall", verts, quads)
+    t = me.attributes.new("t", "FLOAT", "POINT")
+    t.data.foreach_set("value", np.r_[np.zeros(n), np.ones(n)].astype(np.float32))
+    col = me.color_attributes.new("grade", "FLOAT_COLOR", "POINT")
+    rgba = np.concatenate([np.vstack([colours, colours]), np.ones((2 * n, 1))], 1).astype(np.float32)
+    col.data.foreach_set("color", rgba.ravel())
+    return me
+
+
+def _wall_material():
+    """Solid route colour at the ground, paler and see-through towards the top (like the designer)."""
+    mat = bpy.data.materials.new("wall")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    col = nt.nodes.new("ShaderNodeAttribute")
+    col.attribute_name = "grade"
+    t = nt.nodes.new("ShaderNodeAttribute")
+    t.attribute_name = "t"
+    pale = nt.nodes.new("ShaderNodeMix")
+    pale.data_type = "RGBA"
+    nt.links.new(t.outputs["Fac"], pale.inputs["Factor"])
+    nt.links.new(col.outputs["Color"], pale.inputs["A"])
+    pale.inputs["B"].default_value = (1, 1, 1, 1)
+    em = nt.nodes.new("ShaderNodeEmission")
+    em.inputs["Strength"].default_value = 1.0
+    nt.links.new(pale.outputs["Result"], em.inputs["Color"])
+    # Opacity: 0.85 at the ground falling to 0 at the top.
+    alpha = nt.nodes.new("ShaderNodeMapRange")
+    alpha.inputs["To Min"].default_value = 0.85
+    alpha.inputs["To Max"].default_value = 0.0
+    nt.links.new(t.outputs["Fac"], alpha.inputs["Value"])
+    tr = nt.nodes.new("ShaderNodeBsdfTransparent")
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(alpha.outputs["Result"], mix.inputs["Fac"])
+    nt.links.new(tr.outputs[0], mix.inputs[1])
+    nt.links.new(em.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], out.inputs["Surface"])
+    return mat
 
 
 def _vertex_colour_material(style: Style):
